@@ -1,0 +1,20 @@
+packages:
+  - packages/*
+
+# Supply-chain guard: only install package versions published at least 14 days ago.
+# Applies to transitive dependencies too.
+minimumReleaseAge: 20160
+
+# Install scripts stay blocked. @foundry-rs/anvil's postinstall only re-downloads the
+# binary when its platform package (@foundry-rs/anvil-<os>-<arch>) is missing; pnpm
+# installs that package directly, so the script is not needed. Reviewed 2026-11-24.
+#
+# @embedded-postgres/<os>-<arch> (dev only: real Postgres for tests and the demo) has a
+# postinstall that recreates symlinks listed in native/pg-symlinks.json. That list is empty
+# on macOS arm64, so the script does nothing there. Reviewed 2026-12-03.
+ignoredBuiltDependencies:
+  - "@foundry-rs/anvil"
+  - "@embedded-postgres/darwin-arm64"
+  - "@embedded-postgres/darwin-x64"
+  - "@embedded-postgres/linux-x64"
+  - "@embedded-postgres/linux-arm64"

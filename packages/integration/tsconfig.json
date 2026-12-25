@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "customConditions": [
+      "source"
+    ],
+    "declaration": false
+  },
+  "include": [
+    "test",
+    "demo",
+    "vitest.config.ts",
+    "vitest.demo.config.ts",
+    "vitest.shared.ts"
+  ]
+}

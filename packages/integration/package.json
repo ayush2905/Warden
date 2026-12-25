@@ -1,0 +1,30 @@
+{
+  "name": "@agent-compliance/integration",
+  "version": "0.1.0",
+  "private": true,
+  "description": "End-to-end tests and demos: Anvil fork of Base Sepolia, plus real Postgres for the L2 API.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:redteam": "vitest run test/redteam",
+    "demo": "vitest run --config vitest.demo.config.ts demo/chain.demo.ts",
+    "demo:api": "vitest run --config vitest.demo.config.ts demo/api.demo.ts",
+    "demo:dashboard": "vitest run --config vitest.demo.config.ts demo/dashboard.demo.ts",
+    "demo:testnet": "vitest run --config vitest.demo.config.ts demo/testnet.demo.ts"
+  },
+  "devDependencies": {
+    "@agent-compliance/api": "workspace:*",
+    "@agent-compliance/core": "workspace:*",
+    "@agent-compliance/evm": "workspace:*",
+    "@agent-compliance/signer": "workspace:*",
+    "@foundry-rs/anvil": "1.7.1",
+    "@hono/node-server": "2.1.9",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
+    "playwright": "1.65.1",
+    "playwright-core": "1.65.1",
+    "viem": "2.57.17",
+    "vitest": "5.1.0"
+  }
+}

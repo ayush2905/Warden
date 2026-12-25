@@ -1,0 +1,44 @@
+{
+  "name": "@agent-compliance/api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "L2: HTTP API for agents, Postgres approval ledger and intents, hash-chained audit log, tenants.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:redteam": "vitest run test/redteam",
+    "test:coverage": "vitest run --coverage",
+    "start": "node dist/server.js",
+    "cli": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@agent-compliance/core": "workspace:*",
+    "@agent-compliance/evm": "workspace:*",
+    "@agent-compliance/signer": "workspace:*",
+    "@hono/node-server": "2.1.9",
+    "@simplewebauthn/server": "14.1.0",
+    "hono": "4.13.19",
+    "pg": "8.23.1",
+    "viem": "2.57.17",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1",
+    "@vitest/coverage-v8": "5.1.0",
+    "embedded-postgres": "18.6.0-beta.19",
+    "vitest": "5.1.0"
+  }
+}
