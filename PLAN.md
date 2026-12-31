@@ -1,7 +1,7 @@
 # Agent Compliance Co-Signer: v1 Plan
 
 Custody-agnostic compliance layer for high-value AI-agent crypto transactions.
-Status: requirements grilling complete (2026-11-23). L0–L2 built (see Build layers).
+Status: requirements grilling complete (2026-11-23). L0–L3 built (see Build layers). Next: L4.
 
 ## Positioning
 
@@ -37,7 +37,7 @@ Status: requirements grilling complete (2026-11-23). L0–L2 built (see Build la
 | D46 | Intent IDs are single-use. A resubmitted intent ID is rejected, even within its validity window, so the same signed intent can't pay twice. (Enforced in L1/L2, where intents are stored.) |
 | D47 | After approval, the agent's code checks the payment still makes sense (e.g. invoice not cancelled) before signing the Safe tx. If it declines or misses the ~5 min window, the approval lapses. This signature is the agent's fresh confirmation, so no second intent is needed (re-sign-on-approval considered and rejected 2026-11-24). |
 | D12 | Signer is isolated: it signs only a tx hash that has an "approve" record. |
-| D49 | Uncertain broadcasts (resolves O24): we record the co-signed tx before sending; re-sending the same Safe tx is idempotent (Safe nonce). Reconcile reads the Safe nonce, then the logs: executed → done; nonce moved on without it → superseded, and the agent may prepare again at the next nonce. We re-send for 15 min after co-signing, then stop. An intent whose signed tx might still execute is never prepared again. See docs/adr/0006. |
+| D49 | Uncertain broadcasts (resolves O24): we record the co-signed tx before sending; re-sending the same Safe tx is idempotent (Safe nonce). Reconcile checks our own tx's receipt, then reads the Safe nonce, then the logs: executed → done; nonce moved on without it → superseded, and the agent may prepare again at the next nonce. We re-send for 15 min after co-signing, then stop. An intent whose signed tx might still execute is never prepared again. **Amended 2026-12-31:** the log search runs in small ranges and remembers its progress, because public RPCs cap log queries (Base Sepolia: 200 blocks, about 40 s); an incomplete search never means superseded. See docs/adr/0006. |
 | D50 | Nonces: each approval is built at the Safe's current on-chain nonce (optimistic). Concurrent approvals at one nonce are safe: only one can execute; the others become superseded and are prepared again. An identical payment already approved at that nonce gets `409 SAFE_TX_IN_FLIGHT` without using up its intent ID. |
 | D52 | Registering an agent checks its Safe on-chain: exactly 3 owners, including the agent key and our engine key; threshold 2; no modules (a module can move funds without signatures). |
 | D55 | The agent sends only its signature. The API builds the co-sign request from the Safe tx it stored. Agents should rebuild the Safe tx, recompute its hash and check the transfer before signing (D47). The agent may cancel any time before we co-sign. |
@@ -123,7 +123,7 @@ Status: requirements grilling complete (2026-11-23). L0–L2 built (see Build la
 | L0 ✅ | Pure decision engine: rules, combiner, types | Unit + property tests; red-team suite starts. **Done 2026-11-23:** 180 tests, 100% coverage. |
 | L1 ✅ | Intent verification (EIP-712), Safe tx builder, isolated signer, broadcaster + gas wallet | Anvil fork tests (incl. delegatecall, owner change, replay attacks). **Done 2026-11-24:** 97 unit tests (100% coverage) + 23 on-chain tests; hacked-agent scenario proven on-chain. |
 | L2 ✅ | API, append-only hash-chained log, Postgres, tenants | Integration tests on Postgres. **Done 2026-12-05:** 91 API tests on real Postgres (100% coverage, 26 red-team) + 10 end-to-end tests over HTTP on Postgres and a Base Sepolia fork. O24 and gas estimation resolved (D49, D53). |
-| L3 ✅ | Dashboard: transactions, approval queue, policies; ~~WorkOS~~ passkey auth + step-up; time delay; email | E2E on Base Sepolia. **Done 2026-12-05 on a Base Sepolia fork:** 183 API tests on Postgres (100% coverage, 36 red-team) + 40 end-to-end tests, 7 of them in headless Chromium with virtual passkeys, payments executing on the fork. The live-testnet run (`pnpm demo:testnet`) is validated on a fork and needs a funded gas wallet to run. Hold expiry resolved (D61). |
+| L3 ✅ | Dashboard: transactions, approval queue, policies; ~~WorkOS~~ passkey auth + step-up; time delay; email | E2E on Base Sepolia. **Done 2026-12-05 on a Base Sepolia fork:** 183 API tests on Postgres (100% coverage, 36 red-team) + 40 end-to-end tests, 7 of them in headless Chromium with virtual passkeys, payments executing on the fork. **Live testnet run done 2026-12-07:** [0.50 USDC auto-approved](https://sepolia.basescan.org/tx/0x94d0bd8ccf7aa75194b48ceabc38ff4302fe7696dd36370e134ce2489ae80f24) and [1.50 USDC held, then approved with a passkey](https://sepolia.basescan.org/tx/0x59cdfe1d9aca8c822fdb6ad06eb0cccfa3746e5194afb0059c11993bbeb57556), both executed on Base Sepolia. Hold expiry resolved (D61). |
 | L4 | Screening adapter (TRM free API + OFAC cache), onboarding + Safe deployment | Sanctioned addresses rejected; backup-key proof enforced |
 | L5 | Evidence pack + Travel Rule originator record | Export validates against IVMS101 shape |
 | L6 | Demo agent + six scenarios | All six scenarios pass end to end |
