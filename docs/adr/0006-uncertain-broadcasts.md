@@ -1,6 +1,6 @@
 # ADR 0006: Uncertain broadcasts (resolves O24)
 
-**Status:** Accepted, 2026-12-05
+**Status:** Accepted, 2026-12-05. Point 3 amended 2026-12-31.
 
 ## Context
 After the signer co-signs, the API sends the Safe transaction from the gas wallet. The
@@ -41,6 +41,25 @@ Two facts make this tractable:
 5. **Only the error class is stored**, never error text: RPC errors can contain provider
    URLs and API keys.
 
+## Amendment, 2026-12-31: reconciling through RPCs that cap log queries
+Point 3 searched the logs in one query, from the co-signing block to the latest. Base Sepolia's
+public RPC now refuses ranges above 200 blocks, about 40 s at its current block rate. We wait 60 s for
+a receipt, so after any lost receipt every read and re-send failed. (No double payment: the
+intent stayed `broadcasting`, which can't be prepared again.) Reconcile now:
+1. checks the receipt of the Ethereum transaction we sent, if we know its hash. That needs no logs;
+2. otherwise takes a **settled block**, 10 behind the head, that all nodes behind a load-balanced
+   RPC should have, and reads the Safe nonce as of that block. If the nonce hasn't moved, the tx is
+   pending and no search is needed;
+3. searches the logs up to that same block, in ranges that shrink until the provider accepts
+   them, with at most 20 requests per read. Progress is stored (`intents.searched_block`), so the
+   next read continues from there.
+
+**`superseded` needs a complete search.** An incomplete one keeps the intent `broadcasting`: calling
+it superseded would allow a second payment.
+
+Only reads advance a search. On a tightly capped RPC, an intent nobody has read for days takes
+many reads to settle, so production should use a provider with wider log ranges.
+
 ## Consequences
 - A pending broadcast still counts toward the rolling 24h cap: it might still execute.
 - If the database write after co-signing fails, those signatures are lost. The payment
@@ -49,4 +68,4 @@ Two facts make this tractable:
   rare and safe, so we accept it.
 - Covered by tests: unit tests with a fake chain (`packages/api/test/payment-flow.test.ts`),
   and on a real fork (`packages/integration/test/api-flow.test.ts`). The fork tests cover a
-  dropped send, a lost receipt, and supersession by the client's own recovery transaction.
+  dropped send, a lost response, a lost receipt, and supersession by the client's own recovery transaction.
