@@ -30,6 +30,7 @@ export {
   safeTxHash,
 } from "./safe-tx.js";
 export type { DecodedTransfer, Inspection, InspectionCode, OwnerSignature, SafeTx } from "./safe-tx.js";
+export type { BlockSearch } from "./block-search.js";
 export {
   ChainError,
   GasPriceTooHighError,
@@ -38,6 +39,7 @@ export {
   deploySafe,
   executeSafeTransaction,
   findSafeExecution,
+  readSafeExecution,
   readSafeNonce,
   readSafeSetup,
   sendSafeTransaction,

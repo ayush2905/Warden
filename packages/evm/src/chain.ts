@@ -1,4 +1,5 @@
 import {
+  TransactionReceiptNotFoundError,
   encodeFunctionData,
   getAddress,
   parseEventLogs,
@@ -8,10 +9,12 @@ import {
   type Chain,
   type Hex,
   type PublicClient,
+  type TransactionReceipt,
   type Transport,
   type WalletClient,
 } from "viem";
 import { safeAbi, safeProxyFactoryAbi } from "./abis.js";
+import { searchBlocks, type BlockSearch } from "./block-search.js";
 import { safeContracts } from "./deployments.js";
 import { encodeExecTransaction, type SafeTx } from "./safe-tx.js";
 
@@ -97,8 +100,9 @@ export async function deploySafe<chain extends Chain>(params: {
   return safe;
 }
 
-export async function readSafeNonce<chain extends Chain>(publicClient: ReadClient<chain>, safe: Address): Promise<bigint> {
-  return publicClient.readContract({ address: safe, abi: safeAbi, functionName: "nonce" });
+/** The Safe's next nonce, now or as of a block. */
+export async function readSafeNonce<chain extends Chain>(publicClient: ReadClient<chain>, safe: Address, blockNumber?: bigint): Promise<bigint> {
+  return publicClient.readContract({ address: safe, abi: safeAbi, functionName: "nonce", ...(blockNumber === undefined ? {} : { blockNumber }) });
 }
 
 /** First entry of Safe's module linked list. */
@@ -172,6 +176,35 @@ export interface SafeExecution {
   readonly blockNumber: bigint;
 }
 
+/** Whether a transaction succeeded and the Safe emitted ExecutionSuccess for this Safe transaction. */
+function executed(receipt: Pick<TransactionReceipt, "status" | "logs">, safe: Address, safeTxHash: Hex): boolean {
+  return (
+    receipt.status === "success" &&
+    parseEventLogs({ abi: safeAbi, eventName: "ExecutionSuccess", logs: receipt.logs }).some(
+      (log) => log.address.toLowerCase() === safe.toLowerCase() && log.args.txHash.toLowerCase() === safeTxHash.toLowerCase(),
+    )
+  );
+}
+
+/**
+ * Whether an Ethereum transaction we sent executed this Safe transaction, without waiting.
+ * Null if it isn't mined, or didn't execute it.
+ */
+export async function readSafeExecution<chain extends Chain>(
+  publicClient: ReadClient<chain>,
+  hash: Hex,
+  safe: Address,
+  safeTxHash: Hex,
+): Promise<SafeExecution | null> {
+  try {
+    const receipt = await asBaseRead(publicClient).getTransactionReceipt({ hash });
+    return executed(receipt, safe, safeTxHash) ? { transactionHash: hash, blockNumber: receipt.blockNumber } : null;
+  } catch (error) {
+    if (error instanceof TransactionReceiptNotFoundError) return null;
+    throw error;
+  }
+}
+
 /**
  * Waits for an Ethereum transaction and confirms the Safe emitted ExecutionSuccess
  * for exactly this Safe transaction hash. Throws otherwise, or on timeout.
@@ -185,37 +218,40 @@ export async function confirmSafeExecution<chain extends Chain>(params: {
 }): Promise<SafeExecution> {
   const { publicClient, hash, safe, expectedSafeTxHash } = params;
   const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: params.timeoutMs ?? 60_000 });
-  const succeeded = parseEventLogs({ abi: safeAbi, eventName: "ExecutionSuccess", logs: receipt.logs }).some(
-    (log) =>
-      log.address.toLowerCase() === safe.toLowerCase() &&
-      log.args.txHash.toLowerCase() === expectedSafeTxHash.toLowerCase(),
-  );
-  if (receipt.status !== "success" || !succeeded) {
+  if (!executed(receipt, safe, expectedSafeTxHash)) {
     throw new ChainError(`Safe transaction ${expectedSafeTxHash} did not execute successfully.`);
   }
   return { transactionHash: hash, blockNumber: receipt.blockNumber };
 }
 
 /**
- * Finds the on-chain execution of a Safe transaction, whoever broadcast it.
- * Used to reconcile after an uncertain broadcast (O24, docs/adr/0006).
+ * Searches blocks `from`..`to` for the execution of a Safe transaction, whoever broadcast
+ * it. Used to reconcile after an uncertain broadcast (O24, docs/adr/0006). It may stop
+ * early: "not found" is conclusive only when `searchedTo` reaches `to`.
  */
 export async function findSafeExecution<chain extends Chain>(
   publicClient: ReadClient<chain>,
   safe: Address,
   safeTxHash: Hex,
-  fromBlock: bigint,
-): Promise<SafeExecution | null> {
-  const logs = await publicClient.getContractEvents({
-    address: safe,
-    abi: safeAbi,
-    eventName: "ExecutionSuccess",
-    args: { txHash: safeTxHash },
-    fromBlock,
-    toBlock: "latest",
+  from: bigint,
+  to: bigint,
+): Promise<BlockSearch<SafeExecution>> {
+  return searchBlocks({
+    from,
+    to,
+    find: async (fromBlock, toBlock) => {
+      const logs = await publicClient.getContractEvents({
+        address: safe,
+        abi: safeAbi,
+        eventName: "ExecutionSuccess",
+        args: { txHash: safeTxHash },
+        fromBlock,
+        toBlock,
+      });
+      const first = logs[0];
+      return first === undefined ? null : { transactionHash: first.transactionHash, blockNumber: first.blockNumber };
+    },
   });
-  const first = logs[0];
-  return first === undefined ? null : { transactionHash: first.transactionHash, blockNumber: first.blockNumber };
 }
 
 /** Submits a fully signed Safe transaction and waits for it to execute (L1 tests and demo). */

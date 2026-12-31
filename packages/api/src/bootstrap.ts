@@ -28,6 +28,8 @@ export function bootstrap(
     decorateChain?: (chain: ChainPort) => ChainPort;
     /** How often viem polls for receipts. Lower it for local nodes that mine instantly. */
     pollingIntervalMs?: number;
+    /** Tests only: 0 for a local node, which mines one block per transaction. */
+    settleBlocks?: bigint;
     /** Tests only: where emails go. Defaults to Resend when configured, else the console. */
     email?: EmailPort;
   } = {},
@@ -38,7 +40,7 @@ export function bootstrap(
   const polling = options.pollingIntervalMs === undefined ? {} : { pollingInterval: options.pollingIntervalMs };
   const publicClient = createPublicClient({ chain: baseSepolia, transport, ...polling });
   const gasWallet = createWalletClient({ account: privateKeyToAccount(config.gasWalletPrivateKey), chain: baseSepolia, transport, ...polling });
-  const realChain = viemChainPort({ chainId: config.chainId, publicClient, gasWallet, maxFeePerGas: config.maxFeePerGas });
+  const realChain = viemChainPort({ chainId: config.chainId, publicClient, gasWallet, maxFeePerGas: config.maxFeePerGas, ...(options.settleBlocks === undefined ? {} : { settleBlocks: options.settleBlocks }) });
   const chain = options.decorateChain === undefined ? realChain : options.decorateChain(realChain);
 
   const engine = createEngine({ config: engineConfigFor(config.chainId) });

@@ -2,9 +2,11 @@ import {
   assertFeesBelow,
   confirmSafeExecution,
   findSafeExecution,
+  readSafeExecution,
   readSafeNonce,
   readSafeSetup,
   sendSafeTransaction,
+  type BlockSearch,
   type ReadClient,
   type SafeExecution,
   type SafeSetup,
@@ -17,17 +19,25 @@ import type { Address, Chain, Hex } from "viem";
 export interface ChainPort {
   readonly chainId: number;
   readSafeSetup(safe: Address): Promise<SafeSetup>;
-  readSafeNonce(safe: Address): Promise<bigint>;
+  /** The Safe's next nonce, now or as of a block. */
+  readSafeNonce(safe: Address, blockNumber?: bigint): Promise<bigint>;
   blockNumber(): Promise<bigint>;
+  /** A slightly older block that every node behind a load-balanced RPC should have. */
+  settledBlock(): Promise<bigint>;
   /** Throws GasPriceTooHighError when fees are above our ceiling. */
   assertFeesAcceptable(): Promise<void>;
   /** Sends the signed Safe tx from the gas wallet; returns the Ethereum tx hash without waiting. */
   send(safe: Address, safeTx: SafeTx, signatures: Hex): Promise<Hex>;
   /** Waits for the Ethereum tx and checks ExecutionSuccess for this Safe tx hash. Throws otherwise. */
   confirm(ethTxHash: Hex, safe: Address, safeTxHash: Hex): Promise<SafeExecution>;
-  /** Finds an execution of this Safe tx by anyone, from a block on. */
-  findExecution(safe: Address, safeTxHash: Hex, fromBlock: bigint): Promise<SafeExecution | null>;
+  /** Whether an Ethereum tx we sent executed this Safe tx, without waiting. */
+  readExecution(ethTxHash: Hex, safe: Address, safeTxHash: Hex): Promise<SafeExecution | null>;
+  /** Searches blocks from..to for an execution of this Safe tx by anyone. May stop before `to`: check `searchedTo`. */
+  findExecution(safe: Address, safeTxHash: Hex, from: bigint, to: bigint): Promise<BlockSearch<SafeExecution>>;
 }
+
+/** About 2 s on Base: enough for lagging RPC nodes to catch up. */
+const SETTLE_BLOCKS = 10n;
 
 export function viemChainPort<chain extends Chain>(params: {
   chainId: number;
@@ -35,6 +45,7 @@ export function viemChainPort<chain extends Chain>(params: {
   gasWallet: SendingClient<chain>;
   maxFeePerGas: bigint;
   receiptTimeoutMs?: number;
+  settleBlocks?: bigint;
 }): ChainPort {
   const { publicClient, gasWallet, maxFeePerGas } = params;
   // One send at a time from the gas wallet, so two broadcasts never take the same account nonce.
@@ -48,8 +59,9 @@ export function viemChainPort<chain extends Chain>(params: {
   return {
     chainId: params.chainId,
     readSafeSetup: (safe) => readSafeSetup(publicClient, safe),
-    readSafeNonce: (safe) => readSafeNonce(publicClient, safe),
+    readSafeNonce: (safe, blockNumber) => readSafeNonce(publicClient, safe, blockNumber),
     blockNumber: () => publicClient.getBlockNumber(),
+    settledBlock: async () => (await publicClient.getBlockNumber({ cacheTime: 0 })) - (params.settleBlocks ?? SETTLE_BLOCKS),
     assertFeesAcceptable: async () => {
       await assertFeesBelow(publicClient, maxFeePerGas);
     },
@@ -57,6 +69,7 @@ export function viemChainPort<chain extends Chain>(params: {
       serialized(() => sendSafeTransaction({ publicClient, walletClient: gasWallet, safe, safeTx, signatures, maxFeePerGas })),
     confirm: (hash, safe, expectedSafeTxHash) =>
       confirmSafeExecution({ publicClient, hash, safe, expectedSafeTxHash, timeoutMs: params.receiptTimeoutMs ?? 60_000 }),
-    findExecution: (safe, safeTxHash, fromBlock) => findSafeExecution(publicClient, safe, safeTxHash, fromBlock),
+    readExecution: (hash, safe, safeTxHash) => readSafeExecution(publicClient, hash, safe, safeTxHash),
+    findExecution: (safe, safeTxHash, from, to) => findSafeExecution(publicClient, safe, safeTxHash, from, to),
   };
 }

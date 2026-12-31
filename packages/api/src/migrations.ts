@@ -251,6 +251,14 @@ create index notifications_tenant on notifications (tenant_id, id);
 alter table intents add column rejected_by text;
 `,
   },
+  {
+    id: "003_execution_search",
+    sql: `
+-- How far reconcile has searched the chain for this intent's Safe transaction (docs/adr/0006).
+-- Providers cap log queries, so a long search takes several reads and continues from here.
+alter table intents add column searched_block numeric(78, 0);
+`,
+  },
 ];
 
 /**

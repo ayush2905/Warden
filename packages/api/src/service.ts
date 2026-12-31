@@ -201,7 +201,7 @@ export function createPaymentService(deps: ServiceDeps) {
     await client.query(
       `update intents set status = 'awaiting_signature', last_decision = $3, updated_ms = $4,
          safe_tx = $5, safe_tx_hash = $6, sign_by_ms = $7,
-         signatures = null, cosigned_ms = null, cosigned_block = null, eth_tx_hash = null, last_error = null
+         signatures = null, cosigned_ms = null, cosigned_block = null, searched_block = null, eth_tx_hash = null, last_error = null
        where tenant_id = $1 and intent_id = $2`,
       [...base, JSON.stringify(safeTxToJson(safeTx)), hash, signBy],
     );
@@ -295,19 +295,40 @@ export function createPaymentService(deps: ServiceDeps) {
   }
 
   /**
-   * Brings a `broadcasting` intent (callers check) in line with the chain (docs/adr/0006). The nonce is
-   * read before the logs: if the nonce has moved on and our execution isn't in the logs,
-   * our transaction can never execute.
+   * Brings a `broadcasting` intent (callers check) in line with the chain (docs/adr/0006).
+   * Our own transaction's receipt settles most cases. Otherwise the nonce and the logs are
+   * read as of the same settled block: if the nonce has moved on by then and our execution
+   * isn't in the logs up to it, our transaction can never execute. A search that didn't
+   * reach that block proves nothing: we keep its progress and stay `broadcasting`.
    */
   async function reconcile(row: IntentRow, agent: AgentRegistration): Promise<void> {
     const safeTx = safeTxFromJson(JSON.parse(row.safe_tx as string) as SafeTxJson);
-    const nonce = await chain.readSafeNonce(agent.safe);
-    const execution = await chain.findExecution(agent.safe, row.safe_tx_hash as Hex, BigInt(row.cosigned_block as string));
-    if (execution !== null) {
-      await markExecuted(row, execution);
+    const safeTxHash = row.safe_tx_hash as Hex;
+    if (row.eth_tx_hash !== null) {
+      const sent = await chain.readExecution(row.eth_tx_hash as Hex, agent.safe, safeTxHash);
+      if (sent !== null) {
+        await markExecuted(row, sent);
+        return;
+      }
+    }
+    const settled = await chain.settledBlock();
+    const nonce = await chain.readSafeNonce(agent.safe, settled);
+    if (nonce <= safeTx.nonce) return;
+    const from = row.searched_block === null ? BigInt(row.cosigned_block as string) : BigInt(row.searched_block) + 1n;
+    const search = await chain.findExecution(agent.safe, safeTxHash, from, settled);
+    if (search.found !== null) {
+      await markExecuted(row, search.found);
       return;
     }
-    if (nonce <= safeTx.nonce) return;
+    if (search.searchedTo < settled) {
+      // Only for the same co-signed tx, and never backwards: concurrent reads may race.
+      await pool.query(
+        `update intents set searched_block = greatest(searched_block, $4::numeric)
+         where tenant_id = $1 and intent_id = $2 and safe_tx_hash = $3 and status = 'broadcasting'`,
+        [row.tenant_id, row.intent_id, safeTxHash, search.searchedTo.toString()],
+      );
+      return;
+    }
     await inTransaction(pool, async (client) => {
       const fresh = await lockIntent(client, row, (r) => r.status === "broadcasting", "INTENT_STATE_CHANGED");
       const at = now();

@@ -31,6 +31,7 @@ export interface IntentRow {
   readonly signatures: string | null;
   readonly cosigned_ms: string | null;
   readonly cosigned_block: string | null;
+  readonly searched_block: string | null;
   readonly eth_tx_hash: string | null;
   readonly last_error: string | null;
   readonly executed_tx_hash: string | null;
