@@ -11,9 +11,9 @@ See [PLAN.md](PLAN.md) for the full requirements (decisions D1–D61) and build 
 | Layer | Scope | State |
 |---|---|---|
 | **L0** | Pure decision engine | **Done**: 180 tests, 100% coverage |
-| **L1** | Signed intents, Safe transactions, isolated co-signer, broadcaster | **Done**: 97 unit tests (100% coverage) + 23 on-chain tests on a Base Sepolia fork |
+| **L1** | Signed intents, Safe transactions, isolated co-signer, broadcaster | **Done**: 107 unit tests (100% coverage) + 23 on-chain tests on a Base Sepolia fork |
 | **L2** | HTTP API, Postgres, tenants, hash-chained audit log, broadcast recovery | **Done**: 91 tests on real Postgres (100% coverage) + 10 end-to-end tests over HTTP on Postgres and the fork |
-| **L3** | Dashboard, approvals with passkeys, policy time delay, email | **Done** on a Base Sepolia fork: 183 API tests (100% coverage) + 40 end-to-end tests, 7 in a real browser with passkeys. Live-testnet script ready (`pnpm demo:testnet`) |
+| **L3** | Dashboard, approvals with passkeys, policy time delay, email | **Done**: 185 API tests (100% coverage) + 41 end-to-end tests on a Base Sepolia fork, 7 in a real browser with passkeys. Run live on Base Sepolia on 2026-12-07: [auto-approved](https://sepolia.basescan.org/tx/0x94d0bd8ccf7aa75194b48ceabc38ff4302fe7696dd36370e134ce2489ae80f24) and [passkey-approved](https://sepolia.basescan.org/tx/0x59cdfe1d9aca8c822fdb6ad06eb0cccfa3746e5194afb0059c11993bbeb57556) payments |
 | L4–L7 | Screening, evidence pack, demo agent, shadow mode | Planned |
 
 ## Prerequisites
@@ -70,6 +70,13 @@ If the public RPC is slow or rate-limits you, point the fork at your own provide
 
 ```bash
 FORK_RPC_URL=https://your-base-sepolia-rpc pnpm test:integration
+```
+
+Each run prints the block it forks from. To repeat a run at exactly that block, pass it back
+(the public RPC keeps a block's state for a few weeks only; an archive provider keeps all of it):
+
+```bash
+FORK_BLOCK=78900000 pnpm test:integration
 ```
 
 ## The L2 API
@@ -187,7 +194,7 @@ network, so these transactions won't appear on Basescan.
 **Terminal 1:** start a local Base Sepolia fork and leave it running:
 
 ```bash
-cd packages/integration && ./node_modules/.bin/anvil --fork-url https://sepolia.base.org --fork-block-number 62699000 --port 8545
+cd packages/integration && ./node_modules/.bin/anvil --fork-url https://sepolia.base.org --port 8545
 ```
 
 **Terminal 2:** run the demo against it, from the repository root:
@@ -287,7 +294,8 @@ client's backup key (recovery if we're down). We never hold the agent or backup 
 - **Browser tests** (`integration/test/dashboard.e2e.test.ts`) drive headless Chromium with a virtual passkey
   authenticator through real WebAuthn ceremonies, against the API on the fork. They caught a bug the in-process tests
   couldn't: with `Referrer-Policy: no-referrer`, Chromium sends `Origin: null` on form posts (D59).
-- **On-chain tests** run on an Anvil fork of Base Sepolia, pinned to block 62,699,000.
+- **On-chain tests** run on an Anvil fork of Base Sepolia, at a recent block (rounded down
+  to 100,000, so nearby runs share it). Public RPCs prune old state, so a fixed block stops working after a few weeks.
   They use **real Circle USDC and real Safe v1.4.1 contracts**. They prove, among other things:
   - our Safe tx hash equals the Safe contract's own `getTransactionHash()`;
   - **a hacked agent with only its own key cannot move funds** (scenario 6);
@@ -298,7 +306,8 @@ client's backup key (recovery if we're down). We never hold the agent or backup 
   suite and the demo instead.
 - **L2 tests use a real Postgres**, so row locks, constraints and the append-only trigger are tested for real.
   API tests use a fake chain for speed; the same flows run on the real fork in `integration/test/api-flow.test.ts`,
-  including a dropped send, a lost receipt and a tx superseded by the client's own recovery.
+  including a dropped send, a lost response, a lost receipt and a tx superseded by the client's own recovery.
+  The API there talks through a proxy that caps `eth_getLogs` ranges, as public RPCs do.
 
 ## Security notes
 
@@ -328,6 +337,7 @@ client's backup key (recovery if we're down). We never hold the agent or backup 
 
 - `pnpm: command not found`: run `corepack enable pnpm` (see Prerequisites).
 - `ERR_PNPM_OUTDATED_LOCKFILE`: a `package.json` changed without updating the lockfile. Run `pnpm install` once.
+- `pruned history unavailable`: `FORK_BLOCK` is too old for the RPC. Unset it, or use an archive provider.
 - Integration tests time out: the public RPC is slow. Retry, or set `FORK_RPC_URL` to your own provider.
 - Postgres fails to start in tests: another process may hold the port, or the temp dir isn't writable.
   To use your own server instead, set `TEST_DATABASE_URL=postgres://user:pass@host:5432/any` (the user needs CREATEDB).
