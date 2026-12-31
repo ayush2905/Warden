@@ -259,6 +259,58 @@ alter table intents add column rejected_by text;
 alter table intents add column searched_block numeric(78, 0);
 `,
   },
+  {
+    id: "004_screening_onboarding",
+    sql: `
+-- Every sanctions list we ever used, by the hash of the exact file (docs/adr/0008).
+create table sanctions_lists (
+  sha256      text primary key check (sha256 ~ '^[0-9a-f]{64}$'),
+  source      text not null,
+  published   text not null,
+  records     integer not null,
+  addresses   text[] not null,
+  fetched_ms  bigint not null
+);
+create table sanctions_state (
+  source           text primary key,
+  sha256           text references sanctions_lists(sha256),
+  checked_ms       bigint,
+  next_attempt_ms  bigint not null,
+  last_error       text
+);
+insert into sanctions_state (source, next_attempt_ms) values ('ofac-sdn', 0);
+
+-- Agent onboarding (D43, docs/adr/0009): proposed, both keys proven, Safe deployed, active.
+create table agent_onboardings (
+  tenant_id         text not null references tenants(id),
+  onboarding_id     text not null,
+  agent_id          text not null,
+  chain_id          integer not null,
+  agent_address     text not null check (agent_address ~ '^0x[0-9a-f]{40}$'),
+  backup_address    text not null check (backup_address ~ '^0x[0-9a-f]{40}$'),
+  engine_address    text not null check (engine_address ~ '^0x[0-9a-f]{40}$'),
+  salt_nonce        numeric(78, 0) not null,
+  safe              text not null check (safe ~ '^0x[0-9a-f]{40}$'),
+  status            text not null check (status in ('awaiting_proofs', 'deploying', 'active', 'cancelled', 'expired', 'failed')),
+  proposed_by       text not null,
+  created_ms        bigint not null,
+  expires_ms        bigint not null,
+  agent_signature   text,
+  backup_signature  text,
+  deploy_tx_hash    text,
+  attempts          integer not null default 0,
+  next_attempt_ms   bigint,
+  last_error        text,
+  resolved_ms       bigint,
+  primary key (tenant_id, onboarding_id)
+);
+create unique index agent_onboardings_one_open on agent_onboardings (tenant_id, agent_id) where status in ('awaiting_proofs', 'deploying');
+create index agent_onboardings_due on agent_onboardings (next_attempt_ms) where status = 'deploying';
+
+-- The client's recovery key, when we deployed the Safe.
+alter table agents add column backup_address text;
+`,
+  },
 ];
 
 /**

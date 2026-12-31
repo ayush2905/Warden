@@ -7,13 +7,16 @@ import type { Pool } from "pg";
 import { isAddress, parseUnits } from "viem";
 import { readAudit, verifyAuditChain } from "../audit.js";
 import { ApiError } from "../errors.js";
+import type { Sanctions } from "../sanctions-list.js";
 import { toView, type PaymentService } from "../service.js";
 import { loadIntent, type IntentRow } from "../store.js";
 import { APP_CSS, APP_JS } from "./assets.js";
 import { SESSION_MAX_MS, parseInvite, requireRole, type Identity, type Session, type StepUpEvidence } from "./identity.js";
+import { parseAgentProposal, type Onboarding } from "./onboarding.js";
 import { MAX_WHITELIST_IN_DASHBOARD, latestPolicy, type PolicyChanges, type PolicyFields, type StoredPolicy } from "./policy-changes.js";
 import {
   USDC_DECIMALS,
+  agentsPage,
   approvalsPage,
   auditPage,
   errorPage,
@@ -32,6 +35,8 @@ export interface ConsoleDeps {
   readonly service: PaymentService;
   readonly identity: Identity;
   readonly policyChanges: PolicyChanges;
+  readonly onboarding: Onboarding;
+  readonly sanctions: Pick<Sanctions, "status">;
   /** The dashboard origin. Every state-changing request must come from it. */
   readonly origin: string;
   readonly chainId: number;
@@ -53,6 +58,10 @@ const FLASH: Readonly<Record<string, string>> = {
   activated: "Policy change activated.",
   cancelled: "Policy change cancelled.",
   invited: "Invitation sent by email.",
+  agent_proposed: "Agent proposed. Both keys must now sign their message.",
+  proof_accepted: "Signature verified. Waiting for the other key.",
+  deploying: "Both keys verified. We are deploying the Safe; this usually takes under a minute.",
+  agent_cancelled: "Agent setup cancelled.",
   removed: "Member removed. Their sessions and passkeys no longer work.",
 };
 
@@ -99,7 +108,7 @@ const wantsJson = (c: Context) => (c.req.header("accept") ?? "").includes("appli
 export const safePath = (path: string) => path.replace(/\/invite\/[^/]+/, "/invite/:token");
 
 export function registerConsole(app: Hono, deps: ConsoleDeps): void {
-  const { pool, identity, service, policyChanges, now } = deps;
+  const { pool, identity, service, policyChanges, onboarding, now } = deps;
 
   app.use(
     "/dashboard/*",
@@ -252,7 +261,7 @@ export function registerConsole(app: Hono, deps: ConsoleDeps): void {
     const who = await session(c);
     const rows = await pool.query<IntentRow>("select * from intents where tenant_id = $1 order by submitted_ms desc, intent_id limit 200", [who.tenantId]);
     const at = now();
-    return c.html(transactionsPage(who, rows.rows.map((row) => toView(row, at))));
+    return c.html(transactionsPage(who, rows.rows.map((row) => toView(row, at)), await deps.sanctions.status()));
   });
   app.get("/dashboard/transactions/:intentId", async (c) => {
     const who = await session(c);
@@ -274,6 +283,38 @@ export function registerConsole(app: Hono, deps: ConsoleDeps): void {
       [who.tenantId],
     );
     return c.html(notificationsPage(who, rows.rows));
+  });
+
+  // Agents (D43, docs/adr/0009).
+  app.get("/dashboard/agents", async (c) => {
+    const who = await session(c);
+    const [agents, setups] = await Promise.all([onboarding.agents(who.tenantId), onboarding.list(who.tenantId)]);
+    return c.html(agentsPage(who, agents, setups, EXPLORERS[deps.chainId] ?? null, flash(c)));
+  });
+  app.post("/dashboard/agents/propose", async (c) => {
+    const who = await session(c);
+    requireRole(who, "admin");
+    const body = await form(c);
+    const input = parseAgentProposal({ agentId: first(body["agentId"]), agentAddress: first(body["agentAddress"]), backupAddress: first(body["backupAddress"]) });
+    // The second stage checks everything again itself.
+    if (first(body["_stage"]) === "options") await onboarding.checkProposal(who, input);
+    return withStepUp(c, who, body, { type: "propose_agent", tenantId: who.tenantId, ...input }, async (evidence) => {
+      await onboarding.propose(who, input, evidence);
+      return c.redirect("/dashboard/agents?ok=agent_proposed", 303);
+    });
+  });
+  app.post("/dashboard/agents/:onboardingId/proof", async (c) => {
+    const who = await session(c);
+    const body = await form(c);
+    const role = first(body["role"]);
+    if (role !== "agent" && role !== "backup") throw new ApiError(400, "INVALID_ROLE", "Role must be agent or backup.");
+    const result = await onboarding.submitProof(who, c.req.param("onboardingId"), role, first(body["signature"]));
+    return c.redirect(`/dashboard/agents?ok=${result.status === "deploying" ? "deploying" : "proof_accepted"}`, 303);
+  });
+  app.post("/dashboard/agents/:onboardingId/cancel", async (c) => {
+    const who = await session(c);
+    await onboarding.cancel(who, c.req.param("onboardingId"));
+    return c.redirect("/dashboard/agents?ok=agent_cancelled", 303);
   });
 
   // Policies (D8, D21, D28).

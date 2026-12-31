@@ -65,7 +65,7 @@ function decisionInput(
     now: params.now,
     submittedAt: params.submittedAt,
     rolling24hCommitted: "0",
-    // L4 will call TRM here. For L1 the screening result is supplied by the test.
+    // For L1 the screening result is supplied by the test. The API screens against the OFAC list.
     screening: { address: fields.proposal.to, status: params.screening, provider: "test-screening", checkedAt: params.now },
     approval:
       params.approval === null

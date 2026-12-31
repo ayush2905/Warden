@@ -1,13 +1,18 @@
 import {
   assertFeesBelow,
   confirmSafeExecution,
+  confirmTransaction,
   findSafeExecution,
+  hasContract,
+  readPredictedSafe,
   readSafeExecution,
   readSafeNonce,
   readSafeSetup,
+  sendSafeDeployment,
   sendSafeTransaction,
   type BlockSearch,
   type ReadClient,
+  type SafeDeployment,
   type SafeExecution,
   type SafeSetup,
   type SafeTx,
@@ -18,6 +23,14 @@ import type { Address, Chain, Hex } from "viem";
 /** Everything the API needs from the chain. The viem adapter is below; tests may substitute a fake. */
 export interface ChainPort {
   readonly chainId: number;
+  /** A contract at this address? Wallets with EIP-7702 delegated code don't count. */
+  hasContract(address: Address): Promise<boolean>;
+  /** Where a Safe with this setup will be deployed. */
+  predictSafe(deployment: SafeDeployment): Promise<Address>;
+  /** Sends the deployment from the gas wallet; returns the Ethereum tx hash without waiting. */
+  deploySafe(deployment: SafeDeployment): Promise<Hex>;
+  /** Waits for a deployment. Throws if it reverted, or on timeout. */
+  confirmDeployment(ethTxHash: Hex): Promise<void>;
   readSafeSetup(safe: Address): Promise<SafeSetup>;
   /** The Safe's next nonce, now or as of a block. */
   readSafeNonce(safe: Address, blockNumber?: bigint): Promise<bigint>;
@@ -58,6 +71,11 @@ export function viemChainPort<chain extends Chain>(params: {
   };
   return {
     chainId: params.chainId,
+    hasContract: (address) => hasContract(publicClient, address),
+    predictSafe: (deployment) => readPredictedSafe(publicClient, params.chainId, deployment),
+    deploySafe: (deployment) =>
+      serialized(() => sendSafeDeployment({ publicClient, walletClient: gasWallet, chainId: params.chainId, deployment, maxFeePerGas })),
+    confirmDeployment: (hash) => confirmTransaction(publicClient, hash, params.receiptTimeoutMs ?? 60_000),
     readSafeSetup: (safe) => readSafeSetup(publicClient, safe),
     readSafeNonce: (safe, blockNumber) => readSafeNonce(publicClient, safe, blockNumber),
     blockNumber: () => publicClient.getBlockNumber(),

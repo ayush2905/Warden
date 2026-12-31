@@ -27,7 +27,10 @@ export type AuditKind =
   | "member_login"
   | "policy_change_proposed"
   | "policy_change_cancelled"
-  | "security_contact_set";
+  | "security_contact_set"
+  | "agent_proposed"
+  | "agent_key_proven"
+  | "agent_onboarding_ended";
 
 export interface AuditEntry {
   readonly tenantId: string;

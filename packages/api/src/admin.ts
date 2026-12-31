@@ -6,6 +6,7 @@ import { generateApiKey, hashApiKey } from "./api-keys.js";
 import { inTransaction, lockTenant } from "./db.js";
 import { ApiError } from "./errors.js";
 import type { ChainPort } from "./ports.js";
+import { safeProblems } from "./safe-checks.js";
 
 /**
  * Operator actions, run from the admin CLI. Not reachable over HTTP. Policy changes and
@@ -68,9 +69,10 @@ export function createAdmin(deps: AdminDeps) {
     },
 
     /**
-     * Registers an agent and its Safe, after checking on-chain that we really guard it:
-     * exactly 3 owners including the agent key and our engine key, threshold 2, and no
-     * modules (a module can move funds without any owner signature).
+     * Registers an agent on an existing Safe, after checking on-chain that we really guard it
+     * (safe-checks.ts). It takes no proof that the client holds the keys, so it is for tests and
+     * local demos only: not exposed by the CLI or over HTTP. Clients onboard agents in the
+     * dashboard (console/onboarding.ts).
      */
     async registerAgent(params: { tenantId: string; agentId: string; safe: string; agentAddress: string }): Promise<void> {
       requireId(params.agentId, "agent id");
@@ -81,13 +83,7 @@ export function createAdmin(deps: AdminDeps) {
 
       const setup = await chain.readSafeSetup(safe);
       const owners = setup.owners.map((o) => o.toLowerCase());
-      const problems = [
-        owners.length !== 3 && "the Safe must have exactly 3 owners",
-        setup.threshold !== 2n && "the threshold must be 2",
-        !owners.includes(agentAddress) && "the agent key must be an owner",
-        !owners.includes(engine) && "our engine key must be an owner",
-        setup.modules.length > 0 && "the Safe must have no modules enabled",
-      ].filter((p): p is string => typeof p === "string");
+      const problems = safeProblems(setup, { agent: agentAddress, engine });
       if (problems.length > 0) throw new ApiError(400, "UNSAFE_SAFE", `Refusing this Safe: ${problems.join("; ")}.`);
 
       await locked(params.tenantId, async (client, at) => {

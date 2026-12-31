@@ -11,7 +11,8 @@
     "demo": "vitest run --config vitest.demo.config.ts demo/chain.demo.ts",
     "demo:api": "vitest run --config vitest.demo.config.ts demo/api.demo.ts",
     "demo:dashboard": "vitest run --config vitest.demo.config.ts demo/dashboard.demo.ts",
-    "demo:testnet": "vitest run --config vitest.demo.config.ts demo/testnet.demo.ts"
+    "demo:testnet": "vitest run --config vitest.demo.config.ts demo/testnet.demo.ts",
+    "demo:onboarding": "vitest run --config vitest.demo.config.ts demo/onboarding.demo.ts"
   },
   "devDependencies": {
     "@agent-compliance/api": "workspace:*",

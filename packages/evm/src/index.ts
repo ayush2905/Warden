@@ -30,11 +30,19 @@ export {
   safeTxHash,
 } from "./safe-tx.js";
 export type { DecodedTransfer, Inspection, InspectionCode, OwnerSignature, SafeTx } from "./safe-tx.js";
+export { KEY_PROOF_TYPES, keyProofJson, keyProofTypedData, verifyKeyProof } from "./onboarding.js";
+export type { KeyRole, OnboardingTerms } from "./onboarding.js";
+export { encodeSafeDeployment, predictSafeAddress, safeInitializer } from "./safe-deployment.js";
+export type { SafeDeployment } from "./safe-deployment.js";
 export type { BlockSearch } from "./block-search.js";
 export {
   ChainError,
   GasPriceTooHighError,
   assertFeesBelow,
+  confirmTransaction,
+  hasContract,
+  readPredictedSafe,
+  sendSafeDeployment,
   confirmSafeExecution,
   deploySafe,
   executeSafeTransaction,

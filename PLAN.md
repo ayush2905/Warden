@@ -1,7 +1,7 @@
 # Agent Compliance Co-Signer: v1 Plan
 
 Custody-agnostic compliance layer for high-value AI-agent crypto transactions.
-Status: requirements grilling complete (2026-11-23). L0–L3 built (see Build layers). Next: L4.
+Status: requirements grilling complete (2026-11-23). L0–L4 built (see Build layers). Next: L5.
 
 ## Positioning
 
@@ -27,7 +27,10 @@ Status: requirements grilling complete (2026-11-23). L0–L3 built (see Build la
 | D1 | Enforcement: our engine holds one key in a Safe. The agent can't move funds without our signature. Non-custodial. |
 | D2 | Safe is 2-of-3: agent + engine (normal path), client backup key (recovery). |
 | D17 | One Safe per agent, deployed by our onboarding. We never generate or hold the agent key or the backup key. |
-| D43 | Onboarding: admin registers agent name, agent address, backup address. The client proves control of both addresses by signing a message. Our gas wallet deploys the Safe. The client funds it; we never touch funds. |
+| D43 | Onboarding: admin registers agent name, agent address, backup address. The client proves control of both addresses by signing a message. Our gas wallet deploys the Safe. The client funds it; we never touch funds. **Detailed 2026-12-31:** see D63–D65 and docs/adr/0009. |
+| D63 | Both future owners sign an EIP-712 key proof bound to tenant, agent, all three keys, chain, Safe address, role, expiry (72 h) and a random onboarding id. No Safe is deployed without both. Ordinary wallets only in v1 (EIP-7702 delegation allowed). See docs/adr/0009. |
+| D64 | The Safe's CREATE2 address is fixed before anyone signs, and every deployment attempt first looks there, so a lost response can't create a second Safe. An agent becomes active only after owners, threshold, modules and nonce are read back from the chain. |
+| D65 | Agents are added only in the dashboard: admin + passkey, everyone told, at most 20 setups per tenant per day. `agent:register` is gone from the CLI. |
 | D26 | The client owns and secures the agent key. Published minimum bar: never in the LLM's context. Demo: `.env` on testnet. |
 | D16 | Intent flow: agent sends `{to, amount, token, chain}`; we decide first; only on approve do we build the tx with the next nonce. Held txs never use a nonce. |
 | D31 | The agent signs the Safe tx only after our decision. Approve → we build tx → agent signs → we re-check, sign last, broadcast. Held → human approves → webhook to agent → same. Agent signing window ~5 min, else the approval lapses. |
@@ -50,7 +53,8 @@ Status: requirements grilling complete (2026-11-23). L0–L3 built (see Build la
 | D7 | Deterministic: `decide(input, policyVersion)`. The engine fetches nothing; external data is frozen into the input and stored. |
 | D18 | Rules: per-tx cap (reject), rolling 24h cap (reject), approval threshold (hold), destination whitelist (reject if not listed). Pending holds count toward the 24h total. |
 | D19 | Screen every destination on every tx, including whitelisted ones. Sanctioned = reject even if whitelisted. Provider down = hold. |
-| D27 | Screening: bring-your-own vendor key per client. Demo default: TRM free Sanctions API + cached OFAC list. |
+| D27 | Screening: bring-your-own vendor key per client. ~~Demo default: TRM free Sanctions API + cached OFAC list.~~ **Amended 2026-12-31:** the default is our own copy of the official OFAC list (D62). TRM is deferred; it plugs in as another source. |
+| D62 | OFAC list: downloaded every 6 h, validated, stored by file hash, screened locally. Any listed `0x` address counts, whatever its currency label. A broken, older or much smaller list is refused. Over 24 h without a check = unavailable = hold; a match always rejects. The decision records the list version. With several sources, any match rejects and clear needs all of them. See docs/adr/0008. |
 | D22 | Unanswered holds expire after 24h (configurable per policy), logged as "expired" rejects. |
 | D25 | Approving a hold re-runs the full decision with fresh data. Human approval clears only the threshold rule, never a reject rule. |
 | D45 | Intent expiry is checked at submission (`submittedAt`, max TTL 15 min); hold lifetime is checked at decision time (`now - submittedAt ≤ policy.holdTtlMs`). Resolves the D32 vs D22/D25 conflict found while building L0. See docs/adr/0003. |
@@ -114,6 +118,8 @@ Status: requirements grilling complete (2026-11-23). L0–L3 built (see Build la
 | — | Multi-instance API: the gas wallet's send queue is per process; several instances need a shared lock | Before hosting (D41) |
 | — | Rate-limit the dashboard's sign-in options endpoint (challenge rows are purged daily, but a flood still writes rows) | Before hosting (D41) |
 | — | Tell the agent when a hold is approved (webhook); today agents poll | L6 (D37) |
+| — | Rotating a lost or stolen agent or backup key (today: onboard a new agent) | Before real money |
+| — | Sanctions lists besides OFAC (EU, UK, UN), and addresses linked to listed ones | Vendor choice with a design partner |
 | — | Agent identity formats (AP2, KYAPay, ERC-8004) | v2 |
 
 ## Build layers
@@ -124,7 +130,7 @@ Status: requirements grilling complete (2026-11-23). L0–L3 built (see Build la
 | L1 ✅ | Intent verification (EIP-712), Safe tx builder, isolated signer, broadcaster + gas wallet | Anvil fork tests (incl. delegatecall, owner change, replay attacks). **Done 2026-11-24:** 97 unit tests (100% coverage) + 23 on-chain tests; hacked-agent scenario proven on-chain. |
 | L2 ✅ | API, append-only hash-chained log, Postgres, tenants | Integration tests on Postgres. **Done 2026-12-05:** 91 API tests on real Postgres (100% coverage, 26 red-team) + 10 end-to-end tests over HTTP on Postgres and a Base Sepolia fork. O24 and gas estimation resolved (D49, D53). |
 | L3 ✅ | Dashboard: transactions, approval queue, policies; ~~WorkOS~~ passkey auth + step-up; time delay; email | E2E on Base Sepolia. **Done 2026-12-05 on a Base Sepolia fork:** 183 API tests on Postgres (100% coverage, 36 red-team) + 40 end-to-end tests, 7 of them in headless Chromium with virtual passkeys, payments executing on the fork. **Live testnet run done 2026-12-07:** [0.50 USDC auto-approved](https://sepolia.basescan.org/tx/0x94d0bd8ccf7aa75194b48ceabc38ff4302fe7696dd36370e134ce2489ae80f24) and [1.50 USDC held, then approved with a passkey](https://sepolia.basescan.org/tx/0x59cdfe1d9aca8c822fdb6ad06eb0cccfa3746e5194afb0059c11993bbeb57556), both executed on Base Sepolia. Hold expiry resolved (D61). |
-| L4 | Screening adapter (TRM free API + OFAC cache), onboarding + Safe deployment | Sanctioned addresses rejected; backup-key proof enforced |
+| L4 ✅ | Screening (~~TRM free API +~~ OFAC list), onboarding + Safe deployment | Sanctioned addresses rejected; backup-key proof enforced. **Done 2026-12-31:** 235 API tests (100% coverage, 48 red-team), 82 evm tests, 47 end-to-end tests, 6 of them onboarding in a real browser on a fork. **Live on Base Sepolia the same day:** real OFAC list, a sanctioned backup address and a sanctioned payee refused, both keys proven, [Safe deployed](https://sepolia.basescan.org/tx/0x0fa425cc72d2affde4d326d8833e8340e64ea988794a68e3246507f40754aa99). |
 | L5 | Evidence pack + Travel Rule originator record | Export validates against IVMS101 shape |
 | L6 | Demo agent + six scenarios | All six scenarios pass end to end |
 | L7 | Shadow mode | Decisions on real Base traffic, read-only |
@@ -134,9 +140,9 @@ Status: requirements grilling complete (2026-11-23). L0–L3 built (see Build la
 
 **Screening**
 - AML/sanctions: TRM, Chainalysis, Elliptic. Security threats: Blockaid, Hypernative.
-- TRM Sanctions API: free, no key needed (1 req/s, 100 req/day default; free key lifts the cap).
+- TRM Sanctions API: reported as free without a key (1 req/s, 100 req/day). Not confirmed: the docs are behind a contact form (2026-12-31).
 - Chainalysis sanctions oracle is deprecated. Don't use it.
-- OFAC SDN list: machine-readable XML/CSV with address fields; updates ad hoc, with additions and removals; not exhaustive. Verify the official download URL before automating.
+- OFAC SDN list: machine-readable XML/CSV with address fields; updates ad hoc, with additions and removals; not exhaustive. Official file (checked 2026-12-31): `https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML`, no key, 30 MB, 127 EVM addresses.
 
 **Auth**
 - WorkOS AuthKit: 1M MAU free, passkeys and TOTP free, no built-in step-up. Orgs on free tier unconfirmed.

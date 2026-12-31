@@ -159,6 +159,8 @@ it("L3 on Base Sepolia", { timeout: 60 * 60_000 }, async () => {
       email: null,
     }, { pollingIntervalMs: 2_000, email: { send: () => Promise.resolve() } });
     await migrate(api.pool);
+    const list = await api.sanctions.refresh();
+    log(`OFAC list of ${list.published}: ${String(list.addresses.length)} EVM addresses`);
     const listening = serve({ fetch: api.app.fetch, port, hostname: "127.0.0.1" });
     await new Promise<void>((resolve) => listening.once("listening", resolve));
     server.close = (done) => {

@@ -33,5 +33,6 @@ export const safeAbi = parseAbi([
 /** Safe v1.4.1 proxy factory. */
 export const safeProxyFactoryAbi = parseAbi([
   "function createProxyWithNonce(address singleton, bytes initializer, uint256 saltNonce) returns (address proxy)",
+  "function proxyCreationCode() pure returns (bytes)",
   "event ProxyCreation(address indexed proxy, address singleton)",
 ]);

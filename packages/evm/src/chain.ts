@@ -1,9 +1,7 @@
 import {
   TransactionReceiptNotFoundError,
-  encodeFunctionData,
   getAddress,
   parseEventLogs,
-  zeroAddress,
   type Account,
   type Address,
   type Chain,
@@ -16,6 +14,7 @@ import {
 import { safeAbi, safeProxyFactoryAbi } from "./abis.js";
 import { searchBlocks, type BlockSearch } from "./block-search.js";
 import { safeContracts } from "./deployments.js";
+import { encodeSafeDeployment, predictSafeAddress, safeInitializer, type SafeDeployment } from "./safe-deployment.js";
 import { encodeExecTransaction, type SafeTx } from "./safe-tx.js";
 
 /** A wallet client with a fixed account and chain, e.g. our gas wallet. */
@@ -70,16 +69,11 @@ export async function deploySafe<chain extends Chain>(params: {
     if (code === undefined || code === "0x") throw new ChainError(`No contract code for Safe ${name} at ${address}.`);
   }
 
-  const initializer = encodeFunctionData({
-    abi: safeAbi,
-    functionName: "setup",
-    args: [[...owners], BigInt(threshold), zeroAddress, "0x", contracts.fallbackHandler, zeroAddress, 0n, zeroAddress],
-  });
   const hash = await walletClient.writeContract({
     address: contracts.proxyFactory,
     abi: safeProxyFactoryAbi,
     functionName: "createProxyWithNonce",
-    args: [contracts.singleton, initializer, saltNonce],
+    args: [contracts.singleton, safeInitializer(contracts, { owners, threshold, saltNonce }), saltNonce],
   });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   const created = parseEventLogs({ abi: safeProxyFactoryAbi, eventName: "ProxyCreation", logs: receipt.logs }).find(
@@ -144,6 +138,61 @@ export async function assertFeesBelow<chain extends Chain>(publicClient: ReadCli
 }
 
 /**
+ * Whether there is a contract at an address. An ordinary wallet that delegates its code
+ * (EIP-7702, e.g. MetaMask smart accounts) doesn't count: its key still signs for it.
+ */
+export async function hasContract<chain extends Chain>(publicClient: ReadClient<chain>, address: Address): Promise<boolean> {
+  const code = (await publicClient.getCode({ address })) ?? "0x";
+  return code !== "0x" && !/^0xef0100[0-9a-f]{40}$/i.test(code);
+}
+
+/** Where a Safe with this setup will be deployed. */
+export async function readPredictedSafe<chain extends Chain>(publicClient: ReadClient<chain>, chainId: number, deployment: SafeDeployment): Promise<Address> {
+  const contracts = safeContracts(chainId);
+  const creationCode = await publicClient.readContract({ address: contracts.proxyFactory, abi: safeProxyFactoryAbi, functionName: "proxyCreationCode" });
+  return predictSafeAddress(contracts, deployment, creationCode);
+}
+
+/** Sends a Safe deployment from our gas wallet, under the same fee ceiling, without waiting. */
+export async function sendSafeDeployment<chain extends Chain>(params: {
+  publicClient: ReadClient<chain>;
+  walletClient: SendingClient<chain>;
+  chainId: number;
+  deployment: SafeDeployment;
+  maxFeePerGas: bigint;
+}): Promise<Hex> {
+  const contracts = safeContracts(params.chainId);
+  return sendFromGasWallet({ ...params, to: contracts.proxyFactory, data: encodeSafeDeployment(contracts, params.deployment) });
+}
+
+/** Waits for a transaction. Throws if it reverted, or on timeout. */
+export async function confirmTransaction<chain extends Chain>(publicClient: ReadClient<chain>, hash: Hex, timeoutMs: number): Promise<void> {
+  const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: timeoutMs });
+  if (receipt.status !== "success") throw new ChainError(`Transaction ${hash} reverted.`);
+}
+
+/** Gas: the node's estimate plus 20%, never above the fee ceiling. Throws if it would revert. */
+async function sendFromGasWallet<chain extends Chain>(params: {
+  publicClient: ReadClient<chain>;
+  walletClient: SendingClient<chain>;
+  to: Address;
+  data: Hex;
+  maxFeePerGas: bigint;
+}): Promise<Hex> {
+  const { publicClient, to, data, maxFeePerGas } = params;
+  const walletClient = asBaseWallet(params.walletClient);
+  const fees = await assertFeesBelow(publicClient, maxFeePerGas);
+  const gas = await asBaseRead(publicClient).estimateGas({ account: walletClient.account, to, data });
+  return walletClient.sendTransaction({
+    to,
+    data,
+    gas: (gas * 6n) / 5n,
+    maxFeePerGas: fees.maxFeePerGas,
+    maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+  });
+}
+
+/**
  * Sends a fully signed Safe transaction from our gas wallet (D29) and returns the
  * Ethereum transaction hash without waiting. Gas: the node's estimate plus 20%, and
  * never above the fee ceiling, so a fee spike can't drain the gas wallet.
@@ -157,18 +206,8 @@ export async function sendSafeTransaction<chain extends Chain>(params: {
   signatures: Hex;
   maxFeePerGas: bigint;
 }): Promise<Hex> {
-  const { publicClient, safe, safeTx, signatures, maxFeePerGas } = params;
-  const walletClient = asBaseWallet(params.walletClient);
-  const data = encodeExecTransaction(safeTx, signatures);
-  const fees = await assertFeesBelow(publicClient, maxFeePerGas);
-  const gas = await asBaseRead(publicClient).estimateGas({ account: walletClient.account, to: safe, data });
-  return walletClient.sendTransaction({
-    to: safe,
-    data,
-    gas: (gas * 6n) / 5n,
-    maxFeePerGas: fees.maxFeePerGas,
-    maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
-  });
+  const { safe, safeTx, signatures, ...rest } = params;
+  return sendFromGasWallet({ ...rest, to: safe, data: encodeExecTransaction(safeTx, signatures) });
 }
 
 export interface SafeExecution {

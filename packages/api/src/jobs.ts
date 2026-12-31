@@ -18,6 +18,8 @@ export function createSweeper(deps: {
   policyChanges: PolicyChanges;
   email: EmailPort;
   now: () => number;
+  /** More periodic work. Runs last: these steps talk to the network and may be slow. */
+  extra?: readonly { readonly name: string; run(): Promise<unknown> }[];
   log?: (line: string) => void;
 }) {
   const { pool, service, policyChanges, email, now } = deps;
@@ -49,6 +51,7 @@ export function createSweeper(deps: {
       },
       0,
     );
+    for (const task of deps.extra ?? []) await step(task.name, () => task.run(), null);
     return { holdsExpired, policiesActivated, email: email_, purged };
   }
 

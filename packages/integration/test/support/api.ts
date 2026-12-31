@@ -10,9 +10,10 @@ import { serve } from "@hono/node-server";
 import type { Address, Hex } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
 import { createDatabase, startPostgres } from "../../../api/test/support/postgres.js";
+import { sdnXml } from "../../../api/test/support/sdn.js";
 import { USDC, actors, testKey, usdc, type World } from "./world.js";
 
-/** A whitelisted supplier that sanctions screening flags (the static list stands in for TRM until L4). */
+/** A whitelisted supplier that is on the (synthetic) OFAC list the harness serves. */
 export const sanctionedSupplier = "0x0000000000000000000000000000000000005a11" as Address;
 
 export interface ApiOptions {
@@ -50,7 +51,7 @@ export async function startApi(world: World, anvilUrl: string, options: ApiOptio
       enginePrivateKey: testKey("engine"),
       gasWalletPrivateKey: testKey("gas-wallet"),
       maxFeePerGas: 5_000_000_000n,
-      sanctioned: [sanctionedSupplier],
+      sanctioned: [],
       port,
       dashboard: { origin, rpId: "localhost" },
       email: null,
@@ -59,6 +60,7 @@ export async function startApi(world: World, anvilUrl: string, options: ApiOptio
       now: () => world.clock.now,
       pollingIntervalMs: 50,
       settleBlocks: 0n,
+      sanctionsSource: () => Promise.resolve(sdnXml({ listed: [{ label: "USDC", address: sanctionedSupplier }] })),
       email: {
         send(message) {
           emails.push(message);
@@ -70,6 +72,7 @@ export async function startApi(world: World, anvilUrl: string, options: ApiOptio
     },
   );
   await migrate(api.pool);
+  await api.sanctions.refresh();
   const server = serve({ fetch: api.app.fetch, port, hostname: "127.0.0.1" });
   await new Promise<void>((resolve) => server.once("listening", resolve));
   const baseUrl = `http://127.0.0.1:${String(port)}`;

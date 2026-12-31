@@ -4,17 +4,18 @@ A compliance layer for AI agents that move stablecoins on behalf of institutions
 An agent asks to pay; the engine approves, holds for a human, or rejects, and our key
 co-signs the Safe transaction only after approval. Without our signature, funds can't move.
 
-See [PLAN.md](PLAN.md) for the full requirements (decisions D1–D61) and build layers.
+See [PLAN.md](PLAN.md) for the full requirements (decisions D1–D65) and build layers.
 
 ## Status
 
 | Layer | Scope | State |
 |---|---|---|
 | **L0** | Pure decision engine | **Done**: 180 tests, 100% coverage |
-| **L1** | Signed intents, Safe transactions, isolated co-signer, broadcaster | **Done**: 107 unit tests (100% coverage) + 23 on-chain tests on a Base Sepolia fork |
+| **L1** | Signed intents, Safe transactions, isolated co-signer, broadcaster | **Done**: unit tests (100% coverage) + 23 on-chain tests on a Base Sepolia fork |
 | **L2** | HTTP API, Postgres, tenants, hash-chained audit log, broadcast recovery | **Done**: 91 tests on real Postgres (100% coverage) + 10 end-to-end tests over HTTP on Postgres and the fork |
 | **L3** | Dashboard, approvals with passkeys, policy time delay, email | **Done**: 185 API tests (100% coverage) + 41 end-to-end tests on a Base Sepolia fork, 7 in a real browser with passkeys. Run live on Base Sepolia on 2026-12-07: [auto-approved](https://sepolia.basescan.org/tx/0x94d0bd8ccf7aa75194b48ceabc38ff4302fe7696dd36370e134ce2489ae80f24) and [passkey-approved](https://sepolia.basescan.org/tx/0x59cdfe1d9aca8c822fdb6ad06eb0cccfa3746e5194afb0059c11993bbeb57556) payments |
-| L4–L7 | Screening, evidence pack, demo agent, shadow mode | Planned |
+| **L4** | OFAC screening, agent onboarding with key proofs, Safe deployment | **Done**: 235 API tests and 82 evm tests (100% coverage) + 47 end-to-end tests, 6 of them onboarding in a real browser. Run live on Base Sepolia on 2026-12-31: [Safe deployed](https://sepolia.basescan.org/tx/0x0fa425cc72d2affde4d326d8833e8340e64ea988794a68e3246507f40754aa99) |
+| L5–L7 | Evidence pack, demo agent, shadow mode | Planned |
 
 ## Prerequisites
 
@@ -53,7 +54,7 @@ Run from the repository root.
 |---|---|---|
 | `pnpm test:unit` | Unit, property and red-team tests for core, evm and signer | No |
 | `pnpm test:api` | L2 API tests on a real Postgres, with a fake chain | No |
-| `pnpm test:integration` | End-to-end tests on a local Base Sepolia fork: L1, L2 over HTTP + Postgres, and L3 in headless Chromium with passkeys | Yes |
+| `pnpm test:integration` | End-to-end tests on a local Base Sepolia fork: L1, L2 over HTTP + Postgres, and L3 and L4 in headless Chromium with passkeys | Yes |
 | `pnpm test` | Both of the above | Yes |
 | `pnpm test:redteam` | Only the attack catalogs, in every package | Yes |
 | `pnpm test:coverage` | Unit and API tests; fails below 100% coverage | No |
@@ -64,6 +65,7 @@ Run from the repository root.
 | `pnpm demo:api` | L2: the story again, but the agent talks HTTP to the API, backed by Postgres | Yes |
 | `pnpm demo:dashboard` | L3: the dashboard on a fork, for you to use with your own passkey | Yes |
 | `pnpm demo:testnet` | L3 on the real Base Sepolia testnet, with your own funded gas wallet | Yes |
+| `pnpm demo:onboarding` | L4 on Base Sepolia: the real OFAC list, key proofs and a Safe deployment. Costs a little gas, moves no USDC | Yes |
 | `pnpm verify` | Everything, in order. **Run before every commit.** (~2 min) | Yes |
 
 If the public RPC is slow or rate-limits you, point the fork at your own provider:
@@ -92,6 +94,8 @@ What it may pay is decided from its **signed intent**, never from the key.
 | `POST /v1/intents/:id/cancel` | Withdraw before we co-sign (D47). Frees the rolling cap. |
 | `POST /v1/intents/:id/prepare` | Fresh decision and Safe tx for a `lapsed` or `superseded` intent. |
 | `POST /v1/intents/:id/broadcast` | Re-send an unconfirmed transaction, for 15 min after co-signing. |
+| `GET /v1/onboardings/:id` | An agent setup: its state, and the message the agent key must sign. |
+| `POST /v1/onboardings/:id/proof` | `{ signature }` by the agent key. The backup key signs in the dashboard. |
 | `GET /healthz` | Liveness. |
 
 Intent states: `held` → (human approves) → `awaiting_signature` → `broadcasting` → `executed`.
@@ -102,10 +106,10 @@ it's exactly the transfer it asked for.** `packages/integration/test/support/api
 
 Operator actions are not on the agent API. They run from a CLI
 (`pnpm --filter @agent-compliance/api cli <command>`, after `pnpm build`):
-`migrate`, `tenant:create`, `tenant:security-contact`, `member:first-admin`, `apikey:create`, `agent:register`, `audit:verify`.
+`migrate`, `tenant:create`, `tenant:security-contact`, `member:first-admin`, `apikey:create`, `sanctions:refresh`, `sanctions:status`, `audit:verify`.
 `member:first-admin` prints a single-use invitation link (72h) for the tenant's first admin. Everything after that
-(policies, approvals, more members) happens in the dashboard.
-`agent:register` checks the Safe on-chain: 3 owners including the agent and our engine key, threshold 2, no modules.
+(agents, policies, approvals, more members) happens in the dashboard.
+`sanctions:refresh` downloads the OFAC list now; add `--accept-smaller` to accept a list that lost over 20% of its addresses.
 
 To run the server against your own Postgres and RPC (testnet only), set these variables, then run `pnpm build` and `pnpm --filter @agent-compliance/api start`:
 
@@ -116,26 +120,50 @@ To run the server against your own Postgres and RPC (testnet only), set these va
 | `ENGINE_PRIVATE_KEY` | Our co-signer key. **Testnet only.** KMS before real money (D13). |
 | `GAS_WALLET_PRIVATE_KEY` | Pays gas; must differ from the engine key |
 | `MAX_FEE_PER_GAS_GWEI` | Fee ceiling, default `5`. Above it we refuse to sign. |
-| `SANCTIONED_ADDRESSES` | Comma-separated stand-in for screening until L4 |
+| `SANCTIONED_ADDRESSES` | Optional, comma-separated: addresses you block in addition to the OFAC list |
 | `PORT` | Default `8787`. Listens on 127.0.0.1 only. |
 | `DASHBOARD_ORIGIN` | Where people open the dashboard, default `http://localhost:<PORT>`. Passkeys are bound to its host name. `https` required except on localhost. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Send email through Resend. Set both or neither; without them emails print to the console. |
 
 The server also runs the sweeper every 5 s: it expires unanswered holds, activates policy changes when their 24h delay ends,
-and delivers email.
+delivers email, deploys Safes for agents whose keys are proven, and refreshes the OFAC list every 6 h.
+On a new installation payments are held until the first list has been downloaded, a few seconds after the start.
 
 ## The L3 dashboard
 
-At `/dashboard`. Pages: approval queue, transactions (with the audit trail for each), policies, members,
+At `/dashboard`. Pages: approval queue, transactions (with the audit trail for each), agents, policies, members,
 notifications, and the audit log (verified on every visit).
 
 - **Sign-in with passkeys only** (Touch ID, Windows Hello, a phone, a security key). Members join from an invitation.
 - **Every sensitive action asks for the passkey again**, bound to that exact action: approving a payment,
-  proposing or activating a policy change, inviting or removing a member. The signed proof goes into the audit log.
-- **Roles**: admin (policies, members), approver (approve or reject holds), viewer (read only). Enforced on the server.
+  adding an agent, proposing or activating a policy change, inviting or removing a member. The signed proof goes into the audit log.
+- **Roles**: admin (agents, policies, members), approver (approve or reject holds), viewer (read only). Enforced on the server.
 - **Policy changes**: tightening applies at once. Loosening waits 24h, everyone is emailed, and any admin or approver can
   cancel it. A second admin (not the proposer, and a member for at least 24h) can activate it early.
 - **Email** for held payments, invitations and policy changes, also listed in the dashboard.
+
+## Adding an agent (L4)
+
+1. An admin opens **Agents** and enters an id, the agent key's address and the client's backup address, confirmed with a passkey.
+2. Both keys sign a message naming exactly this setup, within 72 hours. The agent uses the API. The backup owner clicks
+   **Sign with browser wallet**, or signs the shown message elsewhere, for example with Foundry, and pastes the signature:
+
+```bash
+cast wallet sign --ledger --data --from-file message.json
+```
+
+3. Our gas wallet deploys a 2-of-3 Safe (agent, us, backup) at the address both keys signed. We read it back before the agent
+   becomes active. **Send funds only after it shows in the agents table.**
+4. An admin sets the first policy. It waits 24 hours, or a second admin activates it.
+
+Only ordinary wallets can be owners for now, not contract wallets. See docs/adr/0009.
+
+## Sanctions screening (L4)
+
+Every payee, and both keys of a new agent, are checked against our copy of the
+[OFAC SDN list](https://sanctionslist.ofac.treas.gov). A match rejects, even for a whitelisted address. If the copy is
+over 24 hours old, payments are held. Each decision records the exact list it used. It finds addresses OFAC lists, not
+addresses linked to them, and covers no other country's list. See docs/adr/0008.
 
 ## Try the dashboard yourself
 
@@ -172,6 +200,14 @@ TESTNET_GAS_PRIVATE_KEY=0x… pnpm demo:testnet
 Optional: `TESTNET_RPC_URL` (your own provider), `TESTNET_MAX_FEE_GWEI` (default 1),
 `TESTNET_USDC_WAIT_MIN` (default 15). The state file holds the Safe's owner keys: keep it to reuse the Safe or
 recover its USDC with the agent and backup keys.
+
+To try onboarding on the testnet (about a minute, gas only, no USDC):
+
+```bash
+TESTNET_GAS_PRIVATE_KEY=0x… pnpm demo:onboarding
+```
+
+It saves the new Safe's testnet-only owner keys in `packages/integration/.testnet/`.
 
 ## See L2 working yourself
 
@@ -249,9 +285,10 @@ agent-compliance/
     │                           tenants and API keys, operator CLI, broadcast recovery
     │                       L3: src/console/ (dashboard pages, passkeys, policy changes),
     │                           notifications.ts (email outbox), jobs.ts (sweeper)
+    │                       L4: sanctions-list.ts (OFAC), src/console/onboarding.ts
     └── integration/        End-to-end tests and demos on an Anvil fork of Base Sepolia
         ├── test/support/   the L1 flow, and the L2 harness (Postgres + API over HTTP)
-        └── demo/           pnpm demo:chain, demo:api, demo:dashboard, demo:testnet
+        └── demo/           pnpm demo:chain, demo:api, demo:dashboard, demo:testnet, demo:onboarding
 ```
 
 ## How a payment flows (D31)
@@ -285,13 +322,14 @@ client's backup key (recovery if we're down). We never hold the agent or backup 
 - **Unit tests** pin every boundary. **Property tests** (fast-check) check safety laws over
   thousands of generated scenarios against an independent oracle.
 - **Red-team suites** in every package: 58 decision attacks, 22 transaction-shape attacks,
-  29 co-signer attacks, 10 on-chain attacks and 36 API and dashboard attacks (155 total). Each must fail. Run them with `pnpm test:redteam`.
+  29 co-signer attacks, 10 on-chain attacks and 48 API, dashboard and onboarding attacks (167 total). Each must fail. Run them with `pnpm test:redteam`.
   The API suite includes cross-tenant access, forged and replayed intents, races (10 concurrent
   submissions against the rolling cap, 10 concurrent signatures, cancel racing a signature) and tampering.
   The dashboard suite covers cross-tenant access, cross-tenant and replayed passkey challenges, tampered signatures,
   a stolen session cookie trying to approve, session fixation, guessed invitations, and attempts to skip the 24h delay
-  with a fresh or self-appointed second admin. Cross-site form posts, roles and member removal are tested in `test/console/`.
-- **Browser tests** (`integration/test/dashboard.e2e.test.ts`) drive headless Chromium with a virtual passkey
+  with a fresh or self-appointed second admin. The onboarding suite covers forged, swapped, replayed and cross-tenant key
+  proofs, and deployed Safes that differ from what was signed. Cross-site form posts, roles and member removal are tested in `test/console/`.
+- **Browser tests** (`integration/test/dashboard.e2e.test.ts`, `onboarding.e2e.test.ts`) drive headless Chromium with a virtual passkey
   authenticator through real WebAuthn ceremonies, against the API on the fork. They caught a bug the in-process tests
   couldn't: with `Referrer-Policy: no-referrer`, Chromium sends `Origin: null` on form posts (D59).
 - **On-chain tests** run on an Anvil fork of Base Sepolia, at a recent block (rounded down

@@ -7,16 +7,18 @@ import { migrate } from "./migrations.js";
 /**
  * Operator CLI. Uses the same environment as the server. Policies and hold approvals are
  * not here: only the client's own people change them, in the dashboard with a passkey (D8, D34).
+ * Agents are set up there too, with proof of both keys (D43).
  *   migrate
  *   tenant:create <tenantId> <name>
  *   tenant:security-contact <tenantId> <email>
  *   member:first-admin <tenantId> <email> <name>   prints a single-use invitation link
  *   apikey:create <tenantId> <label>                prints the key once
- *   agent:register <tenantId> <agentId> <safe> <agentAddress>
+ *   sanctions:refresh [--accept-smaller]            downloads the OFAC list now
+ *   sanctions:status
  *   audit:verify <tenantId>
  */
 const USAGE =
-  "Usage: cli <migrate | tenant:create | tenant:security-contact | member:first-admin | apikey:create | agent:register | audit:verify> [args]";
+  "Usage: cli <migrate | tenant:create | tenant:security-contact | member:first-admin | apikey:create | sanctions:refresh | sanctions:status | audit:verify> [args]";
 
 const [command, ...args] = process.argv.slice(2);
 const api = bootstrap(loadConfig(process.env));
@@ -38,9 +40,14 @@ try {
     case "apikey:create":
       console.log(await api.admin.createApiKey(arg(0), arg(1)));
       break;
-    case "agent:register":
-      await api.admin.registerAgent({ tenantId: arg(0), agentId: arg(1), safe: arg(2), agentAddress: arg(3) });
-      console.log(`Registered agent ${arg(1)} with Safe ${arg(2)}`);
+    case "sanctions:refresh": {
+      if (args[0] !== undefined && args[0] !== "--accept-smaller") throw new Error(USAGE);
+      const list = await api.sanctions.refresh({ acceptSmaller: args[0] === "--accept-smaller" });
+      console.log(`OFAC SDN list of ${list.published}: ${String(list.records)} records, ${String(list.addresses.length)} EVM addresses (sha256 ${list.sha256})`);
+      break;
+    }
+    case "sanctions:status":
+      console.log(JSON.stringify(await api.sanctions.status(), null, 2));
       break;
     case "tenant:security-contact":
       await api.admin.setSecurityContact(arg(0), arg(1));

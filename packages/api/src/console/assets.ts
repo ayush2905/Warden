@@ -139,7 +139,33 @@ export const APP_JS = String.raw`"use strict";
     }
   }
 
+  // Agent setup: a key held in a browser wallet signs the message shown on the page. The
+  // server verifies the signature, so nothing here is trusted.
+  async function walletSign(button) {
+    if (!window.ethereum) { showError("No browser wallet found. Sign the message elsewhere and paste the signature."); return; }
+    button.disabled = true;
+    try {
+      var signer = button.getAttribute("data-wallet-signer");
+      var message = document.getElementById(button.getAttribute("data-wallet-message")).value;
+      var accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+      if (!accounts.some(function (a) { return a.toLowerCase() === signer; })) {
+        throw new Error("Connect the wallet account " + signer + " and try again.");
+      }
+      // Wallets refuse typed data for a chain other than the active one.
+      var chainId = "0x" + Number(JSON.parse(message).domain.chainId).toString(16);
+      await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: chainId }] });
+      document.getElementById(button.getAttribute("data-wallet-target")).value =
+        await window.ethereum.request({ method: "eth_signTypedData_v4", params: [signer, message] });
+    } catch (error) {
+      showError(error && error.message ? error.message : "The wallet did not sign.");
+    }
+    button.disabled = false;
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("button[data-wallet-message]").forEach(function (button) {
+      button.addEventListener("click", function () { walletSign(button); });
+    });
     var registerButton = document.getElementById("register-passkey");
     if (registerButton) registerButton.addEventListener("click", function () { register(registerButton); });
     var loginButton = document.getElementById("login-passkey");
@@ -173,6 +199,8 @@ header .who { margin-left: auto; color: var(--muted); font-size: 0.9rem; display
 main { max-width: 1100px; margin: 1.5rem auto; padding: 0 1.5rem; }
 h1 { font-size: 1.4rem; margin: 0 0 1rem; }
 h2 { font-size: 1.1rem; margin: 1.5rem 0 0.5rem; }
+h3 { font-size: 0.95rem; margin: 1rem 0 0.3rem; }
+h3::first-letter { text-transform: uppercase; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
 table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); vertical-align: top; font-size: 0.92rem; }
@@ -182,9 +210,9 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 pre { background: #0f1720; color: #e6edf3; padding: 0.75rem; border-radius: 6px; overflow-x: auto; font-size: 0.8rem; white-space: pre-wrap; word-break: break-all; }
 .muted { color: var(--muted); }
 .badge { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: #e8ecf1; }
-.badge.executed, .badge.applied, .badge.sent, .badge.active { background: #dcf3e5; color: var(--ok); }
-.badge.held, .badge.pending, .badge.awaiting_signature, .badge.broadcasting, .badge.invited { background: #fdf0d5; color: var(--warn); }
-.badge.rejected, .badge.cancelled, .badge.failed, .badge.lapsed, .badge.superseded { background: #fde4e1; color: var(--bad); }
+.badge.executed, .badge.applied, .badge.sent, .badge.active, .badge.signed { background: #dcf3e5; color: var(--ok); }
+.badge.held, .badge.pending, .badge.awaiting_signature, .badge.broadcasting, .badge.invited, .badge.awaiting_proofs, .badge.deploying { background: #fdf0d5; color: var(--warn); }
+.badge.rejected, .badge.cancelled, .badge.failed, .badge.lapsed, .badge.superseded, .badge.expired { background: #fde4e1; color: var(--bad); }
 .flash { background: #dcf3e5; border: 1px solid #b4e2c6; color: var(--ok); padding: 0.6rem 0.9rem; border-radius: 6px; margin-bottom: 1rem; }
 .error { background: #fde4e1; border: 1px solid #f5bdb6; color: var(--bad); padding: 0.6rem 0.9rem; border-radius: 6px; margin-bottom: 1rem; }
 .actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }

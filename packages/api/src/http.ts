@@ -1,10 +1,12 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Pool } from "pg";
+import { z } from "zod";
 import { tenantForApiKey } from "./api-keys.js";
 import { consoleError, registerConsole, safePath, type ConsoleDeps } from "./console/routes.js";
 import { errorPage } from "./console/views.js";
 import { ApiError } from "./errors.js";
+import type { Onboarding } from "./console/onboarding.js";
 import type { PaymentService } from "./service.js";
 
 type Env = { Variables: { tenantId: string } };
@@ -14,8 +16,8 @@ type Env = { Variables: { tenantId: string } };
  * - /v1/*: the agent API. Every route is scoped to the tenant of the API key (D32).
  * - /dashboard/*: the console for the client's humans, with passkey sessions (L3).
  */
-export function createHttpApp(deps: { pool: Pool; service: PaymentService; console?: ConsoleDeps; log?: (line: string) => void }) {
-  const { pool, service } = deps;
+export function createHttpApp(deps: { pool: Pool; service: PaymentService; onboarding: Onboarding; console?: ConsoleDeps; log?: (line: string) => void }) {
+  const { pool, service, onboarding } = deps;
   const log = deps.log ?? ((line: string) => {
     console.error(line);
   });
@@ -62,6 +64,14 @@ export function createHttpApp(deps: { pool: Pool; service: PaymentService; conso
   app.post("/v1/intents/:intentId/prepare", async (c) => c.json(await service.prepareAgain(c.get("tenantId"), c.req.param("intentId"))));
   app.post("/v1/intents/:intentId/cancel", async (c) => c.json(await service.cancel(c.get("tenantId"), c.req.param("intentId"))));
   app.post("/v1/intents/:intentId/broadcast", async (c) => c.json(await service.retryBroadcast(c.get("tenantId"), c.req.param("intentId"))));
+
+  // The agent proves its own key while it is being set up (docs/adr/0009).
+  app.get("/v1/onboardings/:onboardingId", async (c) => c.json(await onboarding.get(c.get("tenantId"), c.req.param("onboardingId"))));
+  app.post("/v1/onboardings/:onboardingId/proof", async (c) => {
+    const body = z.strictObject({ signature: z.string().max(200) }).safeParse(await json(() => c.req.json()));
+    if (!body.success) throw new ApiError(400, "INVALID_REQUEST", "Expected { signature }.");
+    return c.json(await onboarding.submitAgentProof(c.get("tenantId"), c.req.param("onboardingId"), body.data.signature));
+  });
 
   if (deps.console !== undefined) registerConsole(app as unknown as Hono, deps.console);
 

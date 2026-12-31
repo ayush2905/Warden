@@ -1,8 +1,10 @@
 import { formatUnits } from "viem";
 import { html } from "hono/html";
 import type { AuditEntry, ChainVerification } from "../audit.js";
+import type { SanctionsStatus } from "../sanctions-list.js";
 import type { IntentView } from "../service.js";
 import type { MemberRow, Session } from "./identity.js";
+import { proofMessage, type OnboardingRow } from "./onboarding.js";
 import type { PolicyChangeRow, PolicyChanges } from "./policy-changes.js";
 
 /**
@@ -27,6 +29,7 @@ const badge = (status: string) => html`<span class="badge ${status}">${status.re
 const NAV = [
   ["approvals", "Approvals"],
   ["transactions", "Transactions"],
+  ["agents", "Agents"],
   ["policies", "Policies"],
   ["members", "Members"],
   ["notifications", "Notifications"],
@@ -122,12 +125,19 @@ ${holds.length === 0 ? html`<div class="card muted">Nothing waiting for approval
   });
 }
 
-export function transactionsPage(session: Session, intents: readonly IntentView[]): Html {
+/** Which sanctions list payments are checked against, and whether it is current. */
+function sanctionsNote(s: SanctionsStatus): Html {
+  if (!s.fresh) return html`<div class="error">Sanctions screening is unavailable: our copy of the OFAC list is missing or over 24 hours old. Payments are held until it is refreshed. Last check: ${when(s.checkedAt)}.</div>`;
+  return html`<p class="muted">Every payment is screened against the OFAC SDN list published ${s.published} (${s.addresses} EVM addresses, checked ${when(s.checkedAt)}).</p>`;
+}
+
+export function transactionsPage(session: Session, intents: readonly IntentView[], sanctions: SanctionsStatus): Html {
   return page({
     title: "Transactions",
     session,
     current: "transactions",
     body: html`<h1>Transactions</h1>
+${sanctionsNote(sanctions)}
 ${intents.length === 0
   ? html`<div class="card muted">No payment intents yet.</div>`
   : html`<table><thead><tr><th>Intent</th><th>Status</th><th>Payment</th><th>Decision</th><th>Submitted</th></tr></thead><tbody>
@@ -190,6 +200,78 @@ ${auditTable(entries, false)}`,
   });
 }
 
+interface AgentRow {
+  readonly agent_id: string;
+  readonly safe: string;
+  readonly agent_address: string;
+  readonly backup_address: string | null;
+  readonly created_ms: string;
+}
+
+export function agentsPage(session: Session, agents: readonly AgentRow[], setups: readonly OnboardingRow[], explorer: string | null, flash: string | null): Html {
+  const isAdmin = session.roles.includes("admin");
+  const canCancel = isAdmin || session.roles.includes("approver");
+  const open = setups.filter((s) => s.status === "awaiting_proofs" || s.status === "deploying");
+  const ended = setups.filter((s) => s.status !== "awaiting_proofs" && s.status !== "deploying");
+  const link = (kind: string, value: string) => (explorer === null ? html`<span class="mono">${value}</span>` : html`<a class="mono" href="${explorer}/${kind}/${value}" rel="noreferrer">${value}</a>`);
+
+  const proof = (s: OnboardingRow, role: "agent" | "backup") => {
+    const id = `${role}-${s.onboarding_id}`;
+    const signer = role === "agent" ? s.agent_address : s.backup_address;
+    if ((role === "agent" ? s.agent_signature : s.backup_signature) !== null) return html`<h3>${role} key ${badge("signed")}</h3><p class="mono">${signer}</p>`;
+    return html`<h3>${role} key ${badge("pending")}</h3>
+<p class="mono">${signer}</p>
+<label for="message-${id}">Message to sign (EIP-712 typed data)</label><textarea id="message-${id}" readonly>${proofMessage(s, role)}</textarea>
+${isAdmin
+    ? html`<form method="post" action="/dashboard/agents/${s.onboarding_id}/proof">
+  <input type="hidden" name="role" value="${role}" />
+  <label for="signature-${id}">Signature</label><input type="text" id="signature-${id}" name="signature" placeholder="0x…" autocomplete="off" required />
+  <div class="actions spaced"><button type="submit" class="primary">Submit ${role} signature</button>
+  <button type="button" data-wallet-message="message-${id}" data-wallet-target="signature-${id}" data-wallet-signer="${signer}">Sign with browser wallet</button></div>
+</form>`
+    : ""}`;
+  };
+  const card = (s: OnboardingRow) => html`<div class="card">
+  <h2>Setting up ${s.agent_id} ${badge(s.status)}</h2>
+  <p>The Safe will be at <span class="mono">${s.safe}</span>. <strong>Don't send funds to it yet.</strong></p>
+  ${s.status === "deploying"
+    ? html`<p>Both keys signed. We are deploying the Safe.${s.deploy_tx_hash === null ? "" : html` Transaction ${link("tx", s.deploy_tx_hash)}.`}${s.last_error === null ? "" : html` <span class="muted">Last attempt failed (${s.last_error}); we'll try again at ${when(s.next_attempt_ms)}.</span>`}</p>`
+    : html`<p class="muted">Setup <span class="mono">${s.onboarding_id}</span>. Both keys must sign by ${when(s.expires_ms)}. Signing moves no funds. The agent can also sign over the API: GET and POST /v1/onboardings/${s.onboarding_id}.</p>
+  ${proof(s, "agent")}${proof(s, "backup")}`}
+  ${canCancel ? html`<form class="inline" method="post" action="/dashboard/agents/${s.onboarding_id}/cancel" data-confirm="Cancel this agent's setup?"><div class="spaced"><button type="submit" class="danger">Cancel setup</button></div></form>` : ""}
+</div>`;
+  return page({
+    title: "Agents",
+    session,
+    current: "agents",
+    flash,
+    body: html`<h1>Agents</h1>
+${agents.length === 0
+    ? html`<div class="card muted">No agents yet.</div>`
+    : html`<table><thead><tr><th>Agent</th><th>Safe</th><th>Keys</th><th>Since</th></tr></thead><tbody>${agents.map(
+        (a) => html`<tr><td>${a.agent_id}</td><td>${link("address", a.safe)}</td>
+<td>agent <span class="mono">${a.agent_address}</span><br />backup <span class="mono">${a.backup_address ?? "—"}</span></td><td>${when(a.created_ms)}</td></tr>`,
+      )}</tbody></table>`}
+${open.map(card)}
+${isAdmin
+    ? html`<div class="card"><h2>Add an agent</h2>
+<p class="hint">We deploy a new Safe owned by three keys: the agent's, ours, and your backup key. Any two can move its funds, so agent and backup together work without us. Keep the backup key offline and away from the agent. Ordinary wallets only.</p>
+${stepUpForm(
+  "/dashboard/agents/propose",
+  "Propose with passkey",
+  html`<label for="agent-id">Agent id</label><input type="text" id="agent-id" name="agentId" required />
+<label for="agent-address">Agent key address</label><input type="text" id="agent-address" name="agentAddress" autocomplete="off" required />
+<label for="backup-address">Backup key address</label><input type="text" id="backup-address" name="backupAddress" autocomplete="off" required /><br /><br />`,
+)}</div>`
+    : ""}
+${ended.length === 0
+    ? ""
+    : html`<h2>Past setups</h2><table><thead><tr><th>Agent</th><th>Status</th><th>Safe</th><th>Ended</th></tr></thead><tbody>${ended.map(
+        (s) => html`<tr><td>${s.agent_id}</td><td>${badge(s.status)}<br /><span class="muted">${s.last_error ?? ""}</span></td><td class="mono">${s.safe}</td><td>${when(s.resolved_ms)}</td></tr>`,
+      )}</tbody></table>`}`,
+  });
+}
+
 type Overview = Awaited<ReturnType<PolicyChanges["overview"]>>[number];
 
 function fieldsTable(fields: Record<string, unknown>): Html {
@@ -238,7 +320,7 @@ ${stepUpForm(
     current: "policies",
     flash,
     body: html`<h1>Policies</h1>
-${agents.length === 0 ? html`<div class="card muted">No agents registered yet.</div>` : ""}
+${agents.length === 0 ? html`<div class="card muted">No agents registered yet. Add one under Agents.</div>` : ""}
 ${agents.map(
   (o) => html`<h2>${o.agent.agent_id}</h2>
 <p class="muted">Safe <span class="mono">${o.agent.safe}</span> · agent key <span class="mono">${o.agent.agent_address}</span></p>
