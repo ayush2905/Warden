@@ -19,22 +19,30 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agentChecksAndSigns, agentClient, onboardAcme, sanctionedSupplier, startApi, type Api } from "./support/api.js";
 import { startAnvil, type Anvil } from "./support/anvil.js";
 import { agentSignsIntent } from "./support/flow.js";
+import { MAX_LOG_RANGE, startLimitedRpc } from "./support/limited-rpc.js";
 import { CHAIN_ID, USDC, actors, createWorld, usdc, type World } from "./support/world.js";
 
 let anvil: Anvil;
+let rpc: Awaited<ReturnType<typeof startLimitedRpc>>;
 let world: World;
 let api: Api;
 let agent: ReturnType<typeof agentClient>;
-const faults = { dropNextSend: false, loseNextReceipt: false };
+const faults = { dropNextSend: false, loseNextSendResponse: false, loseNextReceipt: false };
 
 function faulty(real: ChainPort): ChainPort {
   const fail = (name: string) => Object.assign(new Error(name), { name });
   return {
     ...real,
-    send: (...args) => {
-      if (!faults.dropNextSend) return real.send(...args);
-      faults.dropNextSend = false;
-      return Promise.reject(fail("HttpRequestError"));
+    send: async (...args) => {
+      if (faults.dropNextSend) {
+        faults.dropNextSend = false;
+        throw fail("HttpRequestError");
+      }
+      const hash = await real.send(...args);
+      if (!faults.loseNextSendResponse) return hash;
+      faults.loseNextSendResponse = false;
+      await world.publicClient.waitForTransactionReceipt({ hash }); // it reached the chain...
+      throw fail("TimeoutError"); // ...but we never learn its hash.
     },
     confirm: async (...args) => {
       if (!faults.loseNextReceipt) return real.confirm(...args);
@@ -48,11 +56,14 @@ function faulty(real: ChainPort): ChainPort {
 beforeAll(async () => {
   anvil = await startAnvil();
   world = await createWorld(anvil.url);
-  api = await startApi(world, anvil.url, { decorateChain: faulty });
+  // The API meets the same eth_getLogs limit as on Base's public RPC.
+  rpc = await startLimitedRpc(anvil.url);
+  api = await startApi(world, rpc.url, { decorateChain: faulty });
   agent = agentClient(api.baseUrl, await onboardAcme(api, world));
 });
 afterAll(async () => {
   await api.stop();
+  await rpc.stop();
   await anvil.stop();
 });
 
@@ -135,14 +146,26 @@ describe("uncertain broadcasts on a real chain (O24)", () => {
     expect((await world.balanceOf(actors.northwind)) - before).toBe(usdc(10));
   });
 
-  it("a lost receipt is reconciled from the Safe's on-chain logs", async () => {
+  it("a lost receipt is reconciled from our own transaction, past the RPC's log limit", async () => {
     const submitted = await pay("inv-2002", actors.northwind, usdc(11));
     faults.loseNextReceipt = true;
     const signed = await agent.sign("inv-2002", await agentChecksAndSigns(submitted.body, { to: actors.northwind, amount: usdc(11), safe: world.safe }));
     expect(signed.body.status).toBe("broadcasting");
+    await world.testClient.mine({ blocks: 2 * MAX_LOG_RANGE });
     const read = await agent.get("inv-2002");
     expect(read.body.status).toBe("executed");
     expect(read.body.execution?.transactionHash).toBe(signed.body.broadcast?.ethTxHash);
+  });
+
+  it("a send whose response was lost is found in the logs, past the RPC's log limit, and not paid twice", async () => {
+    const before = await world.balanceOf(actors.northwind);
+    const submitted = await pay("inv-2004", actors.northwind, usdc(13));
+    faults.loseNextSendResponse = true;
+    const signed = await agent.sign("inv-2004", await agentChecksAndSigns(submitted.body, { to: actors.northwind, amount: usdc(13), safe: world.safe }));
+    expect(signed.body).toMatchObject({ status: "broadcasting", broadcast: { ethTxHash: null, lastError: "TimeoutError" } });
+    await world.testClient.mine({ blocks: 2 * MAX_LOG_RANGE });
+    expect((await agent.broadcast("inv-2004")).body.status).toBe("executed");
+    expect((await world.balanceOf(actors.northwind)) - before).toBe(usdc(13));
   });
 
   it("superseded by the client's own recovery tx, then re-prepared at the next nonce and paid exactly once", async () => {
@@ -154,6 +177,7 @@ describe("uncertain broadcasts on a real chain (O24)", () => {
     // The client uses agent + backup keys to move 1 USDC at the same nonce, without us.
     const nonce = await readSafeNonce(world.publicClient, world.safe);
     await agentAndBackupExecute(world.safe, buildTransferTx({ token: USDC, to: actors.contoso, amount: usdc(1), nonce }));
+    await world.testClient.mine({ blocks: 2 * MAX_LOG_RANGE });
 
     expect((await agent.get("inv-2003")).body.status).toBe("superseded");
     const again = await agent.prepare("inv-2003");
@@ -200,7 +224,7 @@ describe("evidence", () => {
     const result = await verifyAuditChain(api.pool, "tenant-acme", api.engine);
     expect(result).toMatchObject({ ok: true, decisionsSkipped: 0 });
     if (!result.ok) throw new Error("unreachable");
-    // inv-1001, 1002 (hold + approval), 1003, 1004, bait, 2001, 2002, 2003 (+ re-prepare)
-    expect(result.decisionsReplayed).toBe(10);
+    // inv-1001, 1002 (hold + approval), 1003, 1004, bait, 2001, 2002, 2003 (+ re-prepare), 2004
+    expect(result.decisionsReplayed).toBe(11);
   });
 });

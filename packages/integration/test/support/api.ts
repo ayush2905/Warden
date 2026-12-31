@@ -58,6 +58,7 @@ export async function startApi(world: World, anvilUrl: string, options: ApiOptio
     {
       now: () => world.clock.now,
       pollingIntervalMs: 50,
+      settleBlocks: 0n,
       email: {
         send(message) {
           emails.push(message);

@@ -3,7 +3,7 @@ import { erc20Abi, safeContracts } from "@agent-compliance/evm";
 import { createPublicClient, http } from "viem";
 import { baseSepolia } from "viem/chains";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { FORK_BLOCK, startAnvil, type Anvil } from "./support/anvil.js";
+import { startAnvil, type Anvil } from "./support/anvil.js";
 import { CHAIN_ID, USDC } from "./support/world.js";
 
 let anvil: Anvil;
@@ -17,9 +17,9 @@ afterAll(async () => {
 const client = () => createPublicClient({ chain: baseSepolia, transport: http(anvil.url) });
 
 describe("Base Sepolia fork", () => {
-  it("runs on chain 84532 at the pinned block", async () => {
+  it("runs on chain 84532 from the chosen block", async () => {
     expect(await client().getChainId()).toBe(CHAIN_ID);
-    expect(await client().getBlockNumber()).toBeGreaterThanOrEqual(BigInt(FORK_BLOCK));
+    expect(await client().getBlockNumber()).toBeGreaterThanOrEqual(BigInt(anvil.forkBlock));
   });
 
   it("has Circle's USDC at the address we pinned from Circle's docs", async () => {
