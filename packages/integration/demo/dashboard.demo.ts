@@ -29,7 +29,7 @@ const isPayee = (name: string): name is Payee => Object.hasOwn(PAYEES, name);
 
 it("Acme Payments on the L3 dashboard", { timeout: 24 * 60 * 60_000 }, async () => {
   const external = process.env["ANVIL_URL"];
-  const anvil: Anvil = external === undefined ? await startAnvil() : { url: external, stop: () => Promise.resolve() };
+  const anvil: Anvil = external === undefined ? await startAnvil() : { url: external, forkBlock: 0, stop: () => Promise.resolve() };
   const world = await createWorld(anvil.url);
 
   // The API's clock follows real time; `advance` moves it forward to skip the 24h waits.

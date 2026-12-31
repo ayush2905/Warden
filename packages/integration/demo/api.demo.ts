@@ -38,7 +38,7 @@ function show(request: string, response: HttpResult) {
 
 it("Acme Payments through the L2 API", { timeout: keepRunning ? 24 * 60 * 60_000 : 300_000 }, async () => {
   const external = process.env["ANVIL_URL"];
-  const anvil: Anvil = external === undefined ? await startAnvil() : { url: external, stop: () => Promise.resolve() };
+  const anvil: Anvil = external === undefined ? await startAnvil() : { url: external, forkBlock: 0, stop: () => Promise.resolve() };
   const world = await createWorld(anvil.url);
   const api = await startApi(world, anvil.url);
   try {

@@ -16,7 +16,7 @@ const fmt = (base: bigint) => `${(Number(base) / 1e6).toLocaleString("en-US")} U
 
 it("Acme Payments on a Base Sepolia fork", async () => {
   const external = process.env["ANVIL_URL"];
-  const anvil: Anvil = external === undefined ? await startAnvil() : { url: external, stop: () => Promise.resolve() };
+  const anvil: Anvil = external === undefined ? await startAnvil() : { url: external, forkBlock: 0, stop: () => Promise.resolve() };
   const log = (line = "") => {
     console.log(line);
   };
