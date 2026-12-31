@@ -6,6 +6,7 @@ import {
   paymentIntentDomain,
   safeTxHash,
   type BlockSearch,
+  type SafeDeployment,
   type SafeExecution,
   type SafeSetup,
   type SafeTx,
@@ -16,6 +17,7 @@ import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { inject } from "vitest";
 import { createAdmin } from "../../src/admin.js";
 import { createIdentity } from "../../src/console/identity.js";
+import { createOnboarding } from "../../src/console/onboarding.js";
 import { createPolicyChanges } from "../../src/console/policy-changes.js";
 import { createSweeper } from "../../src/jobs.js";
 import type { EmailMessage, EmailPort } from "../../src/notifications.js";
@@ -24,9 +26,11 @@ import { createHttpApp } from "../../src/http.js";
 import { PostgresApprovalLedger } from "../../src/ledger.js";
 import { migrate } from "../../src/migrations.js";
 import type { ChainPort } from "../../src/ports.js";
+import { createSanctionsList } from "../../src/sanctions-list.js";
 import type { ScreeningPort } from "../../src/screening.js";
 import { createPaymentService, engineConfigFor, type IntentView } from "../../src/service.js";
 import { createDatabase } from "./postgres.js";
+import { sdnXml } from "./sdn.js";
 
 /** Deterministic TEST-ONLY keys. */
 export const testKey = (label: string): Hex => keccak256(toHex(`agent-compliance-api-test:${label}`));
@@ -70,6 +74,37 @@ export class FakeChain implements ChainPort {
   loseNextReceipt = false;
   /** Next confirm: the tx stays pending and the wait fails. */
   stallNextConfirm = false;
+  /** Contract wallets, for hasContract. Safes in `setups` count too. */
+  readonly contracts = new Set<string>();
+  readonly deployments: { safe: Address; deployment: SafeDeployment; hash: Hex }[] = [];
+  /** Next deployment: fails before the network, or deploys but its response or receipt is lost. */
+  nextDeploy: "ok" | "fails" | "response_lost" | "receipt_lost" = "ok";
+  /** Changes what the deployed Safe looks like on-chain. */
+  tamperDeployment: Partial<SafeSetup> = {};
+
+  hasContract(address: Address): Promise<boolean> {
+    return Promise.resolve(this.contracts.has(address.toLowerCase()) || this.setups.has(address.toLowerCase()));
+  }
+  predictSafe(deployment: SafeDeployment): Promise<Address> {
+    return Promise.resolve<Address>(`0x${keccak256(toHex(`${deployment.owners.join()}:${String(deployment.threshold)}:${String(deployment.saltNonce)}`)).slice(26)}`);
+  }
+  async deploySafe(deployment: SafeDeployment): Promise<Hex> {
+    const mode = this.nextDeploy;
+    if (mode !== "receipt_lost") this.nextDeploy = "ok";
+    if (mode === "fails") throw new GasPriceTooHighError("fees too high");
+    const safe = await this.predictSafe(deployment);
+    if (this.setups.has(safe)) throw new ChainError("reverted: already deployed");
+    const hash = keccak256(toHex(`deploy-${safe}`));
+    this.setups.set(safe, { owners: deployment.owners, threshold: BigInt(deployment.threshold), modules: [], nonce: 0n, ...this.tamperDeployment });
+    this.deployments.push({ safe, deployment, hash });
+    if (mode === "response_lost") throw new ChainError("response lost");
+    return hash;
+  }
+  confirmDeployment(): Promise<void> {
+    if (this.nextDeploy !== "receipt_lost") return Promise.resolve();
+    this.nextDeploy = "ok";
+    return Promise.reject(new ChainError("timed out"));
+  }
 
   readSafeSetup(safe: Address): Promise<SafeSetup> {
     const setup = this.setups.get(safe.toLowerCase());
@@ -191,6 +226,11 @@ export async function createStack() {
   const admin = createAdmin({ pool, chain, engineAddress: keyProvider.address, now });
   const identity = createIdentity({ pool, now, webauthn: { origin: ORIGIN, rpId: "localhost", rpName: "Warden" } });
   const policyChanges = createPolicyChanges({ pool, now });
+  const logs: string[] = [];
+  const onboarding = createOnboarding({ pool, chain, screening, engineAddress: keyProvider.address, now, log: (line) => logs.push(line) });
+  /** What the sanctions source returns next; an Error is thrown. */
+  const ofac: { next: string | Error } = { next: sdnXml() };
+  const sanctions = createSanctionsList({ pool, now, source: () => (ofac.next instanceof Error ? Promise.reject(ofac.next) : Promise.resolve(ofac.next)) });
   const emails: EmailMessage[] = [];
   const mailbox: EmailPort = {
     send(message) {
@@ -198,12 +238,20 @@ export async function createStack() {
       return Promise.resolve();
     },
   };
-  const logs: string[] = [];
-  const sweeper = createSweeper({ pool, service, policyChanges, email: mailbox, now, log: (line) => logs.push(line) });
+  const sweeper = createSweeper({
+    pool,
+    service,
+    policyChanges,
+    email: mailbox,
+    now,
+    log: (line) => logs.push(line),
+    extra: [{ name: "agent onboarding", run: () => onboarding.runDue() }],
+  });
   const app = createHttpApp({
     pool,
     service,
-    console: { pool, engine, service, identity, policyChanges, origin: ORIGIN, chainId: CHAIN_ID, now },
+    onboarding,
+    console: { pool, engine, service, identity, policyChanges, onboarding, sanctions, origin: ORIGIN, chainId: CHAIN_ID, now },
     log: (line) => logs.push(line),
   });
 
@@ -240,6 +288,9 @@ export async function createStack() {
     admin,
     identity,
     policyChanges,
+    onboarding,
+    sanctions,
+    ofac,
     sweeper,
     emails,
     app,

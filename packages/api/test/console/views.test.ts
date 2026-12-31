@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../../src/console/identity.js";
 import type { PolicyChangeRow } from "../../src/console/policy-changes.js";
 import { policiesPage, transactionPage, transactionsPage } from "../../src/console/views.js";
+import type { SanctionsStatus } from "../../src/sanctions-list.js";
 import type { IntentView } from "../../src/service.js";
 
 /** Pure rendering checks for states that are rare in real data. */
@@ -22,11 +23,13 @@ const intent: IntentView = {
   execution: null,
 };
 
+const noList: SanctionsStatus = { published: null, records: null, addresses: null, sha256: null, checkedAt: null, lastError: null, fresh: false };
+
 const render = async (html: unknown) => (await (html as Promise<{ toString(): string }>)).toString();
 
 describe("views", () => {
   it("a decision with no policy (an agent without one) shows no version", async () => {
-    expect(await render(transactionsPage(session, [intent]))).not.toContain("policy v");
+    expect(await render(transactionsPage(session, [intent], noList))).not.toContain("policy v");
     const detail = await render(transactionPage(session, intent, [], null));
     expect(detail).not.toContain("under policy");
     expect(detail).not.toContain("last error");

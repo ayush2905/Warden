@@ -70,7 +70,7 @@ describe("security headers and CSRF", () => {
 describe("navigation and errors", () => {
   it("sends signed-out people to sign-in; the root goes to approvals", async () => {
     const anon = new Browser(stack);
-    for (const path of ["/dashboard/approvals", "/dashboard/transactions", "/dashboard/policies", "/dashboard/members", "/dashboard/notifications", "/dashboard/audit"]) {
+    for (const path of ["/dashboard/approvals", "/dashboard/transactions", "/dashboard/agents", "/dashboard/policies", "/dashboard/members", "/dashboard/notifications", "/dashboard/audit"]) {
       expect((await anon.get(path)).location, path).toBe("/dashboard/login");
     }
     expect((await anon.get("/dashboard")).location).toBe("/dashboard/approvals");
@@ -97,7 +97,8 @@ describe("navigation and errors", () => {
     const app = createHttpApp({
       pool: stack.pool,
       service: stack.service,
-      console: { pool: stack.pool, engine: stack.engine, service: stack.service, identity: broken, policyChanges: stack.policyChanges, origin: ORIGIN, chainId: 84532, now: () => stack.clock.now },
+      onboarding: stack.onboarding,
+      console: { pool: stack.pool, engine: stack.engine, service: stack.service, identity: broken, policyChanges: stack.policyChanges, onboarding: stack.onboarding, sanctions: stack.sanctions, origin: ORIGIN, chainId: 84532, now: () => stack.clock.now },
       log: (line) => logs.push(line),
     });
     const html = await app.request("/dashboard/approvals");
@@ -114,7 +115,7 @@ describe("navigation and errors", () => {
   });
 
   it("an app without a console has no dashboard", async () => {
-    const app = createHttpApp({ pool: stack.pool, service: stack.service, log: () => undefined });
+    const app = createHttpApp({ pool: stack.pool, service: stack.service, onboarding: stack.onboarding, log: () => undefined });
     const reply = await app.request("/dashboard/login");
     expect(reply.status).toBe(404);
     expect(await reply.json()).toEqual({ error: { code: "NOT_FOUND", message: "No such route." } });
@@ -176,11 +177,14 @@ describe("pages", () => {
     const app = createHttpApp({
       pool: stack.pool,
       service: stack.service,
-      console: { pool: stack.pool, engine: stack.engine, service: stack.service, identity: stack.identity, policyChanges: stack.policyChanges, origin: ORIGIN, chainId: 1, now: () => stack.clock.now },
+      onboarding: stack.onboarding,
+      console: { pool: stack.pool, engine: stack.engine, service: stack.service, identity: stack.identity, policyChanges: stack.policyChanges, onboarding: stack.onboarding, sanctions: stack.sanctions, origin: ORIGIN, chainId: 1, now: () => stack.clock.now },
     });
     const plain = await app.request("/dashboard/transactions/inv-p1", { headers: { cookie: `__Host-session=${alice.cookie ?? ""}` } });
     const text = await plain.text();
     expect(text).not.toContain("basescan");
+    const agents = await app.request("/dashboard/agents", { headers: { cookie: `__Host-session=${alice.cookie ?? ""}` } });
+    expect(await agents.text()).not.toContain("basescan");
     expect(text).toMatch(/<span class="mono">0x[0-9a-f]{64}<\/span> in block/);
     // Sent but unconfirmed: the broadcast hash is shown.
     stack.chain.stallNextConfirm = true;

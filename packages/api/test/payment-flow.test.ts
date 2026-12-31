@@ -397,7 +397,7 @@ describe("request handling", () => {
 
   it("logs unexpected errors to stderr by default", async () => {
     const { createHttpApp } = await import("../src/http.js");
-    const app = createHttpApp({ pool: stack.pool, service: { ...stack.service, getIntent: () => Promise.reject(new Error("boom")) } });
+    const app = createHttpApp({ pool: stack.pool, onboarding: stack.onboarding, service: { ...stack.service, getIntent: () => Promise.reject(new Error("boom")) } });
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const response = await app.request("/v1/intents/x", { headers: { authorization: `Bearer ${acme.apiKey}` } });
     expect(response.status).toBe(500);
