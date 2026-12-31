@@ -225,7 +225,7 @@ describe("uncertain broadcasts (O24, docs/adr/0006)", () => {
     expect(stack.chain.sent).toHaveLength(1);
   });
 
-  it("a lost receipt is reconciled from the chain's logs", async () => {
+  it("a lost receipt is reconciled from our own transaction", async () => {
     const submitted = await submit(actors.northwind, usdc(300));
     stack.chain.loseNextReceipt = true;
     const signed = await stack.call("POST", `/v1/intents/${String(submitted.body.intentId)}/signature`, acme.apiKey, await signSafeTx(submitted.body));
@@ -233,6 +233,37 @@ describe("uncertain broadcasts (O24, docs/adr/0006)", () => {
     expect(signed.body.broadcast?.ethTxHash).toMatch(/^0x/);
     const read = await stack.call("GET", `/v1/intents/${String(submitted.body.intentId)}`, acme.apiKey);
     expect(read.body.status).toBe("executed");
+  });
+
+  async function sentButResponseLost() {
+    const submitted = await submit(actors.northwind, usdc(300));
+    stack.chain.loseNextSendResponse = true;
+    const signed = await stack.call("POST", `/v1/intents/${String(submitted.body.intentId)}/signature`, acme.apiKey, await signSafeTx(submitted.body));
+    expect(signed.body).toMatchObject({ status: "broadcasting", broadcast: { ethTxHash: null } });
+    return String(submitted.body.intentId);
+  }
+
+  it("a send whose response was lost is found in the chain's logs", async () => {
+    const intentId = await sentButResponseLost();
+    const read = await stack.call("GET", `/v1/intents/${intentId}`, acme.apiKey);
+    expect(read.body).toMatchObject({ status: "executed", execution: { transactionHash: stack.chain.sent[0]?.hash } });
+  });
+
+  it("a partial log search never supersedes: it continues where it stopped until it finds the payment", async () => {
+    // Our payment executed, but beyond what one search covers. Calling it superseded would let it be paid twice.
+    const submitted = await submit(actors.northwind, usdc(300));
+    const intentId = String(submitted.body.intentId);
+    const block = stack.chain.blockNumber.bind(stack.chain);
+    stack.chain.blockNumber = async () => (await block()) - 250n;
+    stack.chain.loseNextSendResponse = true;
+    await stack.call("POST", `/v1/intents/${intentId}/signature`, acme.apiKey, await signSafeTx(submitted.body));
+    stack.chain.searchBudget = 100n;
+    for (let i = 0; i < 2; i += 1) {
+      expect((await stack.call("GET", `/v1/intents/${intentId}`, acme.apiKey)).body.status).toBe("broadcasting");
+      expect((await stack.call("POST", `/v1/intents/${intentId}/prepare`, acme.apiKey)).body.error?.code).toBe("INTENT_NOT_PREPARABLE");
+    }
+    expect((await stack.call("GET", `/v1/intents/${intentId}`, acme.apiKey)).body.status).toBe("executed");
+    expect(stack.chain.sent).toHaveLength(1);
   });
 
   it("a stalled transaction stays broadcasting until it confirms", async () => {
@@ -277,11 +308,11 @@ describe("uncertain broadcasts (O24, docs/adr/0006)", () => {
     stack.chain.loseNextReceipt = true;
     await stack.call("POST", `/v1/intents/${String(submitted.body.intentId)}/signature`, acme.apiKey, await signSafeTx(submitted.body));
     // Barrier: hold every lookup until all 5 reconciles are past their status check.
-    const find = stack.chain.findExecution.bind(stack.chain);
+    const find = stack.chain.readExecution.bind(stack.chain);
     let arrived = 0;
     let release: () => void = () => undefined;
     const allArrived = new Promise<void>((resolve) => (release = resolve));
-    stack.chain.findExecution = async (...args) => {
+    stack.chain.readExecution = async (...args) => {
       if (++arrived === 5) release();
       await allArrived;
       return find(...args);

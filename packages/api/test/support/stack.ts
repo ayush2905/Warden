@@ -5,6 +5,7 @@ import {
   PAYMENT_INTENT_TYPES,
   paymentIntentDomain,
   safeTxHash,
+  type BlockSearch,
   type SafeExecution,
   type SafeSetup,
   type SafeTx,
@@ -61,6 +62,10 @@ export class FakeChain implements ChainPort {
   feesTooHigh = false;
   /** Next send throws before reaching the network. */
   failNextSend = false;
+  /** Next send: it executes on-chain, but the RPC response is lost, so we never learn its hash. */
+  loseNextSendResponse = false;
+  /** Blocks one findExecution call may search, like a provider with a low limit. */
+  searchBudget = 1_000_000n;
   /** Next confirm: executes on-chain but the receipt wait fails (e.g. timeout). */
   loseNextReceipt = false;
   /** Next confirm: the tx stays pending and the wait fails. */
@@ -76,6 +81,9 @@ export class FakeChain implements ChainPort {
   blockNumber(): Promise<bigint> {
     return Promise.resolve(this.block);
   }
+  settledBlock(): Promise<bigint> {
+    return Promise.resolve(this.block);
+  }
   assertFeesAcceptable(): Promise<void> {
     return this.feesTooHigh ? Promise.reject(new GasPriceTooHighError("fees too high")) : Promise.resolve();
   }
@@ -89,6 +97,11 @@ export class FakeChain implements ChainPort {
     if (!/^0x[0-9a-f]{260}$/.test(signatures)) return Promise.reject(new ChainError("bad signatures"));
     const hash = keccak256(toHex(`eth-tx-${String(this.sent.length)}-${safe}`));
     this.sent.push({ safe, safeTx, signatures, hash });
+    if (this.loseNextSendResponse) {
+      this.loseNextSendResponse = false;
+      this.execute(safe, safeTxHash(safeTx, { chainId: CHAIN_ID, safe }), hash);
+      return Promise.reject(new ChainError("response lost"));
+    }
     return Promise.resolve(hash);
   }
   confirm(hash: Hex, safe: Address, expected: Hex): Promise<SafeExecution> {
@@ -113,9 +126,15 @@ export class FakeChain implements ChainPort {
     }
     return Promise.resolve(execution);
   }
-  findExecution(safe: Address, hash: Hex, fromBlock: bigint): Promise<SafeExecution | null> {
+  readExecution(ethTxHash: Hex, safe: Address, hash: Hex): Promise<SafeExecution | null> {
     const execution = this.executions.get(`${safe.toLowerCase()}:${hash}`);
-    return Promise.resolve(execution !== undefined && execution.blockNumber >= fromBlock ? execution : null);
+    return Promise.resolve(execution?.transactionHash === ethTxHash ? execution : null);
+  }
+  findExecution(safe: Address, hash: Hex, from: bigint, to: bigint): Promise<BlockSearch<SafeExecution>> {
+    const searchedTo = from + this.searchBudget - 1n < to ? from + this.searchBudget - 1n : to;
+    const execution = this.executions.get(`${safe.toLowerCase()}:${hash}`);
+    const found = execution !== undefined && execution.blockNumber >= from && execution.blockNumber <= searchedTo ? execution : null;
+    return Promise.resolve({ found, searchedTo });
   }
   /** Some other transaction (e.g. the client's backup-key recovery) uses the Safe's next nonce. */
   executeOther(safe: Address): void {
