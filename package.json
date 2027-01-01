@@ -22,6 +22,8 @@
     "demo:dashboard": "pnpm --filter @agent-compliance/integration demo:dashboard",
     "demo:testnet": "pnpm --filter @agent-compliance/integration demo:testnet",
     "demo:onboarding": "pnpm --filter @agent-compliance/integration demo:onboarding",
+    "live": "pnpm --silent --filter @agent-compliance/integration live",
+    "agent": "node packages/integration/demo/agent.ts",
     "verify": "pnpm typecheck && pnpm lint && pnpm test:coverage && pnpm test:integration && pnpm build"
   },
   "devDependencies": {

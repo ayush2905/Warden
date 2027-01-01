@@ -12,6 +12,7 @@
     "demo:api": "vitest run --config vitest.demo.config.ts demo/api.demo.ts",
     "demo:dashboard": "vitest run --config vitest.demo.config.ts demo/dashboard.demo.ts",
     "demo:testnet": "vitest run --config vitest.demo.config.ts demo/testnet.demo.ts",
+    "live": "vitest run --config vitest.demo.config.ts demo/live.demo.ts",
     "demo:onboarding": "vitest run --config vitest.demo.config.ts demo/onboarding.demo.ts"
   },
   "devDependencies": {

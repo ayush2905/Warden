@@ -66,6 +66,7 @@ Run from the repository root.
 | `pnpm demo:dashboard` | L3: the dashboard on a fork, for you to use with your own passkey | Yes |
 | `pnpm demo:testnet` | L3 on the real Base Sepolia testnet, with your own funded gas wallet | Yes |
 | `pnpm demo:onboarding` | L4 on Base Sepolia: the real OFAC list, key proofs and a Safe deployment. Costs a little gas, moves no USDC | Yes |
+| `pnpm live` + `pnpm agent …` | **Hands-on on Base Sepolia:** you make the agent pay, approve in your browser and watch every step. See [docs/live-testing.md](docs/live-testing.md) | Yes |
 | `pnpm verify` | Everything, in order. **Run before every commit.** (~2 min) | Yes |
 
 If the public RPC is slow or rate-limits you, point the fork at your own provider:
